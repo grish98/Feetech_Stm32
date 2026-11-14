@@ -236,7 +236,7 @@ sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t 
     return STS_OK;
 }
 
-sts_result_t STS_Servo_Init(sts_servo_t *servo, sts_bus_t *bus, uint8_t id) {
+sts_result_t STS_Servo_Init(sts_servo_t *servo, sts_bus_t *bus, uint32_t id) {
     if (servo == NULL || bus == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -250,7 +250,7 @@ sts_result_t STS_Servo_Init(sts_servo_t *servo, sts_bus_t *bus, uint8_t id) {
     }
 
     servo->bus = bus;
-    servo->id = id;
+    servo->id = (uint8_t)id;
     servo->is_online = STS_OFFLINE;
 
     return STS_OK;
@@ -286,7 +286,7 @@ sts_result_t STS_servo_ping(sts_servo_t *servo) {
     return res;
 }
 
-sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint8_t first_id, uint8_t last_id,
+sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
                           sts_scan_cb_t on_ping, void *ctx, uint8_t *found_id) {
     if (bus == NULL || found_id == NULL) {
         return STS_ERR_NULL_PTR;
@@ -299,7 +299,7 @@ sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint8_t first_id, uint8_t last_id,
     sts_servo_t   probe;
 
     /* uint16_t so the loop cannot wrap at the top of the ID range. */
-    for (uint16_t id = first_id; id <= last_id; id++) {
+    for (uint16_t id = (uint16_t)first_id; id <= last_id; id++) {
         (void)STS_Servo_Init(&probe, bus, (uint8_t)id);
 
         sts_result_t res = STS_servo_ping(&probe);

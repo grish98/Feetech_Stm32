@@ -60,12 +60,12 @@ typedef enum {
 /**
  * @brief Enables or disables motor torque output.
  * @param servo Pointer to an initialised servo handle.
- * @param enable Non-zero to enable torque, zero to disable (free spin).
+ * @param enable 0 to disable (free spin) or 1 to enable torque. Any other value is rejected, compared as 32 bits.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint8_t enable);
+sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
 
 /**
  * @brief Sets the operating mode of the servo.
@@ -120,12 +120,12 @@ sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, sts_directio
 /**
  * @brief Sets the acceleration profile for servo movements.
  * @param servo Pointer to an initialized servo handle.
- * @param acceleration The acceleration rate (0 to STS_MAX_ACCELERATION).
+ * @param acceleration The acceleration rate (0 to STS_MAX_ACCELERATION), compared as 32 bits.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint8_t acceleration);
+sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration);
 
 /**
  * @brief Commands the servo to move a relative number of steps.
@@ -155,12 +155,12 @@ sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, sts_direction_t 
  * @brief Sets the dynamic (RAM) maximum torque limit.
  * @note Safe for continuous dynamic updates. Reverts to EEPROM default on power cycle.
  * @param servo Pointer to an initialized servo handle.
- * @param limit Max torque value (0 to STS_MAX_TORQUE). 0 disables torque.
+ * @param limit Max torque value (0 to STS_MAX_TORQUE), compared as 32 bits. 0 disables torque.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specifc error code.
  */
-sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint16_t limit);
+sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint32_t limit);
 
 /**
  * @brief Reads the current physical load/effort of the motor.
@@ -199,24 +199,24 @@ sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out);
  * @note Must be unlocked (0) before modifying registers 0x00 to 0x20, 
  * and immediately locked (1) afterward to prevent flash corruption.
  * @param servo Pointer to an initialized servo handle.
- * @param lock EEPROM_LOCK to protect, EEPROM_UNLOCK to unprotect.
+ * @param lock EEPROM_UNLOCK (zero) to unprotect; any other 32-bit value protects, as EEPROM_LOCK does.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint8_t lock);
+sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock);
 
 /**
  * @brief Assigns a new permanent ID to the servo.
  * @note EEPROM must be unlocked prior to calling. Changes take effect immediately.
  * @warning DANGER: Unlocks EEPROM. Repeated writes will PERMANENTLY DAMAGE the servo hardware.
  * @param servo Pointer to an initialized servo handle.
- * @param new_id The new ID (0 to STS_ID_BROADCAST_SYNC).
+ * @param new_id The new ID (0 to STS_ID_BROADCAST_SYNC), compared as 32 bits.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, STS_ERR_INVALID_PARAM if ID is out of bounds.
  */
-sts_result_t STS_SetID(sts_servo_t *servo, uint8_t new_id);
+sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
 
 /**
  * @name Verified writes
@@ -231,13 +231,13 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint8_t new_id);
  */
 
 /** @brief STS_SetTorqueEnable, confirmed by reading 0x28 back; re-sent once if needed. */
-sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint8_t enable);
+sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable);
 
 /** @brief STS_SetOperatingMode, confirmed by reading 0x21 back; re-sent once if needed. */
 sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, sts_operating_mode_t mode);
 
 /** @brief STS_SetTorqueLimit, confirmed by reading 0x30 back; re-sent once if needed. */
-sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint16_t limit);
+sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint32_t limit);
 
 /**
  * @brief STS_SetID, confirmed by a ping at new_id; never re-sent.
@@ -245,8 +245,8 @@ sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint16_t limit);
  *        STS_ERR_HARDWARE confirms the change and servo->id becomes new_id. new_id must be free on the bus:
  *        another servo already at new_id would answer the ping and confirm a change that did not happen.
  * @return STS_OK confirmed; STS_ERR_VERIFY not confirmed (servo->id unchanged); STS_ERR_INVALID_PARAM for
- *         new_id 254 or 255 or a broadcast handle, STS_ERR_NULL_PTR for NULL, with nothing sent.
+ *         new_id 254 or above or a broadcast handle, STS_ERR_NULL_PTR for NULL, with nothing sent.
  */
-sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint8_t new_id);
+sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id);
 
 /** @} */

@@ -123,11 +123,16 @@
 #define EXPECTED_WRITE16_PACKET_LEN 9U
 #define EXPECTED_REG_GOAL_POSITION  0x2AU
 #define EXPECTED_REG_GOAL_SPEED     0x2EU
+#define EXPECTED_REG_TORQUE_LIMIT   0x30U
 
 /* --- Expected WRITE8 Packet: FF FF id 04 03 addr value cs --- */
 #define EXPECTED_WRITE8_LEN_BYTE    0x04U     /* Instruction + 2 params + checksum */
 #define EXPECTED_WRITE8_PACKET_LEN  8U
 #define EXPECTED_REG_OPERATION_MODE 0x21U
+#define EXPECTED_REG_ID             0x05U
+#define EXPECTED_REG_TORQUE_ENABLE  0x28U
+#define EXPECTED_REG_ACCELERATION   0x29U
+#define EXPECTED_REG_LOCK           0x33U
 
 /* --- Expected PING Packet: FF FF id 02 01 cs --- */
 #define EXPECTED_PING_LEN_BYTE      0x02U
@@ -485,6 +490,24 @@ void test_STS_Servo_Init_Atomic_Failure(void) {
     sts_result_t res = STS_Servo_Init(&servo, &test_bus, STS_ID_BROADCAST_ASYNC);
 
     TEST_ASSERT_EQUAL(STS_ERR_INVALID_PARAM, res);
+    TEST_ASSERT_STRUCT_UNCHANGED(&servo_snapshot, &servo, sts_servo_t);
+}
+
+void test_STS_Servo_Init_Rejects_Id_Wider_Than_8_Bits(void) {
+    const uint32_t wide_id     = 0x00000105U; /* 261: the low 8 bits are 5, a valid ID */
+    const int32_t  negative_id = -131067;     /* 0xFFFE0005 once unsigned: the low 16 bits are 5 */
+    sts_servo_t servo = {0};
+    sts_servo_t servo_snapshot = {0};
+
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx);
+    (void)STS_Servo_Init(&servo, &test_bus, TEST_VALID_ID);
+    servo.is_online = STS_ONLINE;
+    memcpy(&servo_snapshot, &servo, sizeof(sts_servo_t));
+
+    TEST_ASSERT_EQUAL(STS_ERR_INVALID_PARAM, STS_Servo_Init(&servo, &test_bus, wide_id));
+    TEST_ASSERT_STRUCT_UNCHANGED(&servo_snapshot, &servo, sts_servo_t);
+
+    TEST_ASSERT_EQUAL(STS_ERR_INVALID_PARAM, STS_Servo_Init(&servo, &test_bus, (uint32_t)negative_id));
     TEST_ASSERT_STRUCT_UNCHANGED(&servo_snapshot, &servo, sts_servo_t);
 }
 
@@ -994,13 +1017,11 @@ void test_STS_SetTorqueEnable_Disable(void) {
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
 }
 
-void test_STS_SetTorqueEnable_NonStandard_True(void) {
-    simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN; 
+void test_STS_SetTorqueEnable_NonStandard_Value_Rejected(void) {
+    sts_result_t res = STS_SetTorqueEnable(&test_servo, 255U);
 
-    sts_result_t res = STS_SetTorqueEnable(&test_servo, 255U); 
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, res);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, res);
+    TEST_ASSERT_EQUAL_UINT32(RESET_CALL_COUNT, dummy_uart_port.tx_call_count);
 }
 
 void test_STS_SetTorqueEnable_Null_Pointer(void) {
@@ -1043,6 +1064,19 @@ static void assert_single_write16(uint8_t reg, uint16_t reg_value) {
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, dummy_uart_port.tx_buffer, EXPECTED_WRITE16_PACKET_LEN);
 }
 
+/* Exactly one WRITE8 of value to reg was sent; pins address, value, length and checksum. */
+static void assert_single_write8(uint8_t reg, uint8_t value) {
+    const uint8_t expected[EXPECTED_WRITE8_PACKET_LEN] = {
+        EXPECTED_HEADER_BYTE, EXPECTED_HEADER_BYTE, TEST_VALID_ID, EXPECTED_WRITE8_LEN_BYTE,
+        EXPECTED_INST_WRITE, reg, value,
+        (uint8_t)~(TEST_VALID_ID + EXPECTED_WRITE8_LEN_BYTE + EXPECTED_INST_WRITE + reg + value)
+    };
+
+    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
+    TEST_ASSERT_EQUAL_UINT16(EXPECTED_WRITE8_PACKET_LEN, dummy_uart_port.tx_len);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, dummy_uart_port.tx_buffer, EXPECTED_WRITE8_PACKET_LEN);
+}
+
 static sts_bus_t   no_effect_bus;
 static sts_servo_t no_effect_servo;
 
@@ -1066,6 +1100,33 @@ static void assert_no_effect(void) {
     TEST_ASSERT_EQUAL_UINT32(RESET_CALL_COUNT, dummy_uart_port.rx_call_count);
     TEST_ASSERT_STRUCT_UNCHANGED(&no_effect_bus, &test_bus, sts_bus_t);
     TEST_ASSERT_STRUCT_UNCHANGED(&no_effect_servo, &test_servo, sts_servo_t);
+}
+
+void test_STS_SetTorqueEnable_Accepts_Only_0_And_1(void) {
+    const uint32_t wide_enable     = 0x00000101U; /* 257: the low 8 bits are 1, the on value */
+    const int32_t  negative_enable = -131071;     /* 0xFFFE0001 once unsigned: the low 16 bits are 1 */
+
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&test_servo, 0U));
+    assert_single_write8(EXPECTED_REG_TORQUE_ENABLE, 0x00U);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&test_servo, 1U));
+    assert_single_write8(EXPECTED_REG_TORQUE_ENABLE, 0x01U);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnable(&test_servo, 2U));
+    assert_no_effect();
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnable(&test_servo, wide_enable));
+    assert_no_effect();
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnable(&test_servo, (uint32_t)negative_enable));
+    assert_no_effect();
 }
 
 /* ==========================================================================
@@ -1418,6 +1479,7 @@ void test_STS_SetTargetAcceleration_Success(void) {
     sts_result_t res = STS_SetTargetAcceleration(&test_servo, target_accel);
 
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
+    assert_single_write8(EXPECTED_REG_ACCELERATION, 0x32U);
 }
 
 void test_STS_SetTargetAcceleration_Out_Of_Range(void) {
@@ -1426,6 +1488,20 @@ void test_STS_SetTargetAcceleration_Out_Of_Range(void) {
     sts_result_t res = STS_SetTargetAcceleration(&test_servo, (uint8_t)out_of_range_accel);
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, res);
+}
+
+void test_STS_SetTargetAcceleration_Rejects_Value_Wider_Than_8_Bits(void) {
+    const uint32_t wide_accel     = 0x00000132U; /* 306: the low 8 bits are 50, a valid acceleration */
+    const int32_t  negative_accel = -131022;     /* 0xFFFE0032 once unsigned: the low 16 bits are 50 */
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetAcceleration(&test_servo, wide_accel));
+    assert_no_effect();
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM,
+                          STS_SetTargetAcceleration(&test_servo, (uint32_t)negative_accel));
+    assert_no_effect();
 }
 
 void test_STS_SetTargetSpeed_Max_Boundary(void) {
@@ -1449,6 +1525,7 @@ void test_STS_SetTargetAcceleration_Max_Boundary(void) {
     sts_result_t res = STS_SetTargetAcceleration(&test_servo, max_accel);
 
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
+    assert_single_write8(EXPECTED_REG_ACCELERATION, 0x96U);
 }
 
 void test_STS_SetTargetSpeed_Min_Boundary(void) {
@@ -1678,12 +1755,26 @@ void test_STS_SetTorqueLimit_Out_Of_Range(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, res);
 }
 
+void test_STS_SetTorqueLimit_Rejects_Value_Wider_Than_16_Bits(void) {
+    const uint32_t wide_limit     = 0x000101F4U; /* 66036: the low 16 bits are 500, a valid limit */
+    const int32_t  negative_limit = -130572;     /* 0xFFFE01F4 once unsigned: the low 16 bits are 500 */
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueLimit(&test_servo, wide_limit));
+    assert_no_effect();
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueLimit(&test_servo, (uint32_t)negative_limit));
+    assert_no_effect();
+}
+
 void test_STS_SetTorqueLimit_Success(void) {
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
 
     sts_result_t res = STS_SetTorqueLimit(&test_servo, TARGET_VALID_TORQUE_LIMIT);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
+    assert_single_write16(EXPECTED_REG_TORQUE_LIMIT, 0x01F4U);
 }
 
 void test_STS_SetTorqueLimit_Max_Boundary(void) {
@@ -1692,6 +1783,7 @@ void test_STS_SetTorqueLimit_Max_Boundary(void) {
 
     sts_result_t res = STS_SetTorqueLimit(&test_servo, STS_MAX_TORQUE);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
+    assert_single_write16(EXPECTED_REG_TORQUE_LIMIT, 0x03E8U);
 }
 
 void test_STS_SetTorqueLimit_Zero_Boundary(void) {
@@ -1826,6 +1918,30 @@ void test_STS_SetEEPROMLock_States(void) {
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, TEST_MOCK_GARBAGE_LOCK));
 }
 
+void test_STS_SetEEPROMLock_Zero_Unlocks_Any_Other_Value_Locks(void) {
+    const uint32_t wide_lock     = 0x00000100U; /* 256: the low 8 bits are 0, the unlock value */
+    const int32_t  negative_lock = -131072;     /* 0xFFFE0000 once unsigned: the low 16 bits are 0 */
+
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, EEPROM_UNLOCK));
+    assert_single_write8(EXPECTED_REG_LOCK, 0x00U);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, EEPROM_LOCK));
+    assert_single_write8(EXPECTED_REG_LOCK, 0x01U);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, wide_lock));
+    assert_single_write8(EXPECTED_REG_LOCK, 0x01U);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, (uint32_t)negative_lock));
+    assert_single_write8(EXPECTED_REG_LOCK, 0x01U);
+}
+
 void test_STS_SetID_Null_Guard(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetID(NULL, TEST_MOCK_NEW_ID));
 }
@@ -1836,11 +1952,27 @@ void test_STS_SetID_Out_Of_Range(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetID(&test_servo, invalid_id));
 }
 
+void test_STS_SetID_Rejects_Value_Wider_Than_8_Bits(void) {
+    const uint32_t wide_id     = 0x00000105U; /* 261: the low 8 bits are 5, a valid ID */
+    const int32_t  negative_id = -131067;     /* 0xFFFE0005 once unsigned: the low 16 bits are 5 */
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetID(&test_servo, wide_id));
+    assert_no_effect();
+
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetID(&test_servo, (uint32_t)negative_id));
+    assert_no_effect();
+}
+
 void test_STS_SetID_Success(void) {
+    const uint8_t high_id = 253U; /* the highest unicast ID; bit 7 is set */
+
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
 
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&test_servo, TEST_MOCK_NEW_ID));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&test_servo, high_id));
+    assert_single_write8(EXPECTED_REG_ID, 0xFDU);
 }
 
 /* ==========================================================================
@@ -2534,7 +2666,7 @@ static void assert_scan(sts_result_t actual, sts_result_t expected, uint8_t expe
 }
 
 /* Rejected before anything is sent: no traffic, no callback, found_id and the bus untouched. */
-static void assert_scan_rejected(sts_bus_t *bus, uint8_t first_id, uint8_t last_id, uint8_t *found_id,
+static void assert_scan_rejected(sts_bus_t *bus, uint32_t first_id, uint32_t last_id, uint8_t *found_id,
                                  sts_result_t expected) {
     test_bus.total_transactions = TEST_SEED_TRANSACTIONS;
     test_bus.hard_failures      = TEST_SEED_HARD_FAILURES;
@@ -2801,6 +2933,19 @@ void test_STS_Bus_Scan_Broadcast_Id_Rejected(void) {
 void test_STS_Bus_Scan_Last_Id_255_Rejected(void) {
     use_scan(NULL, 0U);
     assert_scan_rejected(&test_bus, SCAN_FIRST_ID, UINT8_MAX, &scan_found, STS_ERR_INVALID_PARAM);
+}
+
+void test_STS_Bus_Scan_Rejects_Id_Wider_Than_8_Bits(void) {
+    const uint32_t wide_last      = 0x00000105U; /* 261: the low 8 bits are 5 */
+    const uint32_t wide_first     = 0x00000101U; /* 257: the low 8 bits are 1 */
+    const int32_t  negative_last  = -131067;     /* 0xFFFE0005 once unsigned: the low 16 bits are 5 */
+    const int32_t  negative_first = -131071;     /* 0xFFFE0001 once unsigned: the low 16 bits are 1 */
+
+    use_scan(NULL, 0U);
+    assert_scan_rejected(&test_bus, SCAN_FIRST_ID, wide_last, &scan_found, STS_ERR_INVALID_PARAM);
+    assert_scan_rejected(&test_bus, wide_first, SCAN_LAST_ID, &scan_found, STS_ERR_INVALID_PARAM);
+    assert_scan_rejected(&test_bus, SCAN_FIRST_ID, (uint32_t)negative_last, &scan_found, STS_ERR_INVALID_PARAM);
+    assert_scan_rejected(&test_bus, (uint32_t)negative_first, SCAN_LAST_ID, &scan_found, STS_ERR_INVALID_PARAM);
 }
 
 void test_STS_Bus_Scan_Single_Id_Range(void) {
@@ -3686,7 +3831,7 @@ void test_STS_Write_Not_Sent_When_Packet_Cannot_Be_Built(void) {
 #define VW_IDX_VALUE                6U
 #define VW_TORQUE_ON                1U
 #define VW_TORQUE_OFF               0U
-#define VW_ENABLE_NONZERO           7U
+#define VW_ENABLE_INVALID           7U
 #define VW_LIMIT                    500U
 #define VW_LIMIT_OTHER              400U
 #define VW_LIMIT_TOO_HIGH           1001U
@@ -3865,13 +4010,24 @@ void test_STS_SetTorqueEnableVerified_Second_Read_Back_Failure_Final(void) {
     assert_vw_traffic("WRRRWRRR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
-void test_STS_SetTorqueEnableVerified_Normalises_Enable(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, VW_TORQUE_ON) };
-    use_vw_bus(steps, VW_COUNT(steps));
+void test_STS_SetTorqueEnableVerified_Rejects_Value_Other_Than_0_Or_1(void) {
+    use_vw_bus(NULL, 0U);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnableVerified(&len_servo, 2U));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnableVerified(&len_servo, VW_ENABLE_INVALID));
+    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+    TEST_ASSERT_EQUAL_UINT32(0U, script.rx_count);
+}
 
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_ENABLE_NONZERO));
-    assert_vw_traffic("WR", vw_id10, STS_REG_TORQUE_ENABLE);
-    TEST_ASSERT_EQUAL_HEX8(VW_TORQUE_ON, script.tx_log[0][VW_IDX_VALUE]);
+void test_STS_SetTorqueEnableVerified_Rejects_Value_Wider_Than_8_Bits(void) {
+    const uint32_t wide_enable     = 0x00000101U; /* 257: the low 8 bits are 1, the on value */
+    const int32_t  negative_enable = -131071;     /* 0xFFFE0001 once unsigned: the low 16 bits are 1 */
+
+    use_vw_bus(NULL, 0U);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnableVerified(&len_servo, wide_enable));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM,
+                          STS_SetTorqueEnableVerified(&len_servo, (uint32_t)negative_enable));
+    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+    TEST_ASSERT_EQUAL_UINT32(0U, script.rx_count);
 }
 
 void test_STS_SetOperatingModeVerified_Resends_Once(void) {
@@ -3903,6 +4059,18 @@ void test_STS_SetTorqueLimitVerified_Rejects_Out_Of_Range(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueLimitVerified(&len_servo, VW_LIMIT_TOO_HIGH));
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTorqueLimitVerified(NULL, VW_LIMIT));
     TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+}
+
+void test_STS_SetTorqueLimitVerified_Rejects_Value_Wider_Than_16_Bits(void) {
+    const uint32_t wide_limit     = 0x000101F4U; /* 66036: the low 16 bits are 500, a valid limit */
+    const int32_t  negative_limit = -130572;     /* 0xFFFE01F4 once unsigned: the low 16 bits are 500 */
+
+    use_vw_bus(NULL, 0U);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueLimitVerified(&len_servo, wide_limit));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM,
+                          STS_SetTorqueLimitVerified(&len_servo, (uint32_t)negative_limit));
+    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+    TEST_ASSERT_EQUAL_UINT32(0U, script.rx_count);
 }
 
 /* The maximum itself is a valid limit. */
@@ -3977,6 +4145,18 @@ void test_STS_SetIDVerified_Rejects_Broadcast_And_Null(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, STS_ID_BROADCAST_ASYNC));
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetIDVerified(NULL, VW_NEW_ID));
     TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
+}
+
+void test_STS_SetIDVerified_Rejects_Value_Wider_Than_8_Bits(void) {
+    const uint32_t wide_id     = 0x0000010BU; /* 267: the low 8 bits are 11, a free ID */
+    const int32_t  negative_id = -131061;     /* 0xFFFE000B once unsigned: the low 16 bits are 11 */
+
+    use_vw_bus(NULL, 0U);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, wide_id));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, (uint32_t)negative_id));
+    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+    TEST_ASSERT_EQUAL_UINT32(0U, script.rx_count);
     TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
 }
 

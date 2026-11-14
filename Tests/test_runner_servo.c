@@ -60,6 +60,7 @@ int main(void) {
     RUN_TEST(test_STS_Servo_Init_MaxID_Accepted);
     RUN_TEST(test_STS_Servo_Init_Clears_Handle_State);
     RUN_TEST(test_STS_Servo_Init_Atomic_Failure);
+    RUN_TEST(test_STS_Servo_Init_Rejects_Id_Wider_Than_8_Bits);
     RUN_TEST(test_STS_Servo_Init_Reset_Online_Status);
     RUN_TEST(test_STS_Servo_Init_Multi_Bus_Link);
 
@@ -117,7 +118,8 @@ int main(void) {
     printf("\n--- STS Torque Enable Tests ---\n");    
     RUN_TEST(test_STS_SetTorqueEnable_Success);
     RUN_TEST(test_STS_SetTorqueEnable_Disable);
-    RUN_TEST(test_STS_SetTorqueEnable_NonStandard_True);
+    RUN_TEST(test_STS_SetTorqueEnable_NonStandard_Value_Rejected);
+    RUN_TEST(test_STS_SetTorqueEnable_Accepts_Only_0_And_1);
     RUN_TEST(test_STS_SetTorqueEnable_Null_Pointer);
     RUN_TEST(test_STS_SetTorqueEnable_Error_Propagation);
 
@@ -151,6 +153,7 @@ int main(void) {
     RUN_TEST(test_STS_GetPresentSpeed_Success);
     RUN_TEST(test_STS_SetTargetAcceleration_Success);
     RUN_TEST(test_STS_SetTargetAcceleration_Out_Of_Range);
+    RUN_TEST(test_STS_SetTargetAcceleration_Rejects_Value_Wider_Than_8_Bits);
     RUN_TEST(test_STS_SetTargetAcceleration_Max_Boundary);
     RUN_TEST(test_STS_SetTargetAcceleration_Min_Boundary);
     RUN_TEST(test_STS_SetTargetSpeed_Max_Boundary);
@@ -183,6 +186,7 @@ int main(void) {
     printf("\n--- STS Torque Limit Tests ---\n");
     RUN_TEST(test_STS_SetTorqueLimit_Null_Guard);
     RUN_TEST(test_STS_SetTorqueLimit_Out_Of_Range);
+    RUN_TEST(test_STS_SetTorqueLimit_Rejects_Value_Wider_Than_16_Bits);
     RUN_TEST(test_STS_SetTorqueLimit_Success);
     RUN_TEST(test_STS_SetTorqueLimit_Max_Boundary);
     RUN_TEST(test_STS_SetTorqueLimit_Zero_Boundary);
@@ -201,8 +205,10 @@ int main(void) {
     printf("\n--- STS EEPROM & ID Config Tests ---\n");
     RUN_TEST(test_STS_SetEEPROMLock_Null_Guard);
     RUN_TEST(test_STS_SetEEPROMLock_States);
+    RUN_TEST(test_STS_SetEEPROMLock_Zero_Unlocks_Any_Other_Value_Locks);
     RUN_TEST(test_STS_SetID_Null_Guard);
     RUN_TEST(test_STS_SetID_Out_Of_Range);
+    RUN_TEST(test_STS_SetID_Rejects_Value_Wider_Than_8_Bits);
     RUN_TEST(test_STS_SetID_Success);
 
     printf("\n--- Scripted Transport Self-Tests ---\n");
@@ -278,6 +284,7 @@ int main(void) {
     RUN_TEST(test_STS_Bus_Scan_Reversed_Range);
     RUN_TEST(test_STS_Bus_Scan_Broadcast_Id_Rejected);
     RUN_TEST(test_STS_Bus_Scan_Last_Id_255_Rejected);
+    RUN_TEST(test_STS_Bus_Scan_Rejects_Id_Wider_Than_8_Bits);
     RUN_TEST(test_STS_Bus_Scan_Single_Id_Range);
     RUN_TEST(test_STS_Bus_Scan_Includes_Id_Zero);
     RUN_TEST(test_STS_Bus_Scan_Reaches_Id_253);
@@ -342,11 +349,13 @@ int main(void) {
     RUN_TEST(test_STS_SetTorqueEnableVerified_Lost_Ack_Not_Resent_When_Applied);
     RUN_TEST(test_STS_SetTorqueEnableVerified_Resent_After_Failed_Read_Back);
     RUN_TEST(test_STS_SetTorqueEnableVerified_Second_Read_Back_Failure_Final);
-    RUN_TEST(test_STS_SetTorqueEnableVerified_Normalises_Enable);
+    RUN_TEST(test_STS_SetTorqueEnableVerified_Rejects_Value_Other_Than_0_Or_1);
+    RUN_TEST(test_STS_SetTorqueEnableVerified_Rejects_Value_Wider_Than_8_Bits);
     RUN_TEST(test_STS_SetOperatingModeVerified_Resends_Once);
     RUN_TEST(test_STS_SetOperatingModeVerified_Rejects_Invalid_Mode);
     RUN_TEST(test_STS_SetTorqueLimitVerified_Resent_Once_After_Mismatch);
     RUN_TEST(test_STS_SetTorqueLimitVerified_Rejects_Out_Of_Range);
+    RUN_TEST(test_STS_SetTorqueLimitVerified_Rejects_Value_Wider_Than_16_Bits);
     RUN_TEST(test_STS_SetTorqueLimitVerified_Accepts_Maximum);
     RUN_TEST(test_STS_SetTorqueEnableVerified_Rejects_Null);
     RUN_TEST(test_STS_SetIDVerified_Confirmed_Updates_Handle);
@@ -355,6 +364,7 @@ int main(void) {
     RUN_TEST(test_STS_SetIDVerified_Hardware_Status_Confirms);
     RUN_TEST(test_STS_SetIDVerified_Reports_Rejected_Write);
     RUN_TEST(test_STS_SetIDVerified_Rejects_Broadcast_And_Null);
+    RUN_TEST(test_STS_SetIDVerified_Rejects_Value_Wider_Than_8_Bits);
     RUN_TEST(test_STS_Write16Verified_Lost_Ack_Confirmed_By_Read_Back);
     RUN_TEST(test_STS_Write16Verified_Lost_Ack_Not_Applied);
     RUN_TEST(test_STS_Write16Verified_Read_Back_Failure_Reported);

@@ -21,9 +21,12 @@
 #include "sts_registers.h"
 
 
-sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint8_t enable) {
+sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
+    }
+    if (enable > 1U) {
+        return STS_ERR_INVALID_PARAM;
     }
 
     uint8_t value = (enable != 0U) ? STS_TORQUE_ENABLE : STS_TORQUE_DISABLE;
@@ -92,14 +95,14 @@ sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out) {
     return res;
 }
 
-sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint8_t acceleration) {
+sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
     if (acceleration > STS_MAX_ACCELERATION) {
         return STS_ERR_INVALID_PARAM;
     }
-    return STS_Write8(servo, STS_REG_ACCELERATION, acceleration);
+    return STS_Write8(servo, STS_REG_ACCELERATION, (uint8_t)acceleration);
 }
 
 sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, sts_direction_t dir) {
@@ -128,14 +131,14 @@ sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, sts_direction
     return STS_Write16(servo, STS_REG_GOAL_POSITION, reg_val);
 }
 
-sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint16_t limit) {
+sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint32_t limit) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
     if (limit > STS_MAX_TORQUE) {
         return STS_ERR_INVALID_PARAM;
     }
-    return STS_Write16(servo, STS_REG_TORQUE_LIMIT, limit);
+    return STS_Write16(servo, STS_REG_TORQUE_LIMIT, (uint16_t)limit);
 }
 
 sts_result_t STS_GetPresentLoad(sts_servo_t *servo, int16_t *load_out) {
@@ -179,7 +182,7 @@ sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out) {
     return STS_Read8(servo, STS_REG_MOVING_FLAG, status_out);
 }
 
-sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint8_t lock) {
+sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -187,7 +190,7 @@ sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint8_t lock) {
     return STS_Write8(servo, STS_REG_LOCK, value);
 }
 
-sts_result_t STS_SetID(sts_servo_t *servo, uint8_t new_id) {
+sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -197,7 +200,7 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint8_t new_id) {
 
     /* Caller must unlock EEPROM before this and lock it immediately after.
      * Not bundled here to prevent accidental flash wear on misuse. */
-    return STS_Write8(servo, STS_REG_ID, new_id);
+    return STS_Write8(servo, STS_REG_ID, (uint8_t)new_id);
 }
 
 /* --- Verified writes --- */
@@ -224,9 +227,12 @@ static sts_result_t verify16_resend_once(sts_servo_t *servo, uint8_t reg, uint16
     return res;
 }
 
-sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint8_t enable) {
+sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
+    }
+    if (enable > 1U) {
+        return STS_ERR_INVALID_PARAM;
     }
     uint8_t value = (enable != 0U) ? STS_TORQUE_ENABLE : STS_TORQUE_DISABLE;
     return verify8_resend_once(servo, STS_REG_TORQUE_ENABLE, value);
@@ -242,17 +248,17 @@ sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, sts_operating_mode
     return verify8_resend_once(servo, STS_REG_OPERATION_MODE, (uint8_t)mode);
 }
 
-sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint16_t limit) {
+sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint32_t limit) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
     if (limit > STS_MAX_TORQUE) {
         return STS_ERR_INVALID_PARAM;
     }
-    return verify16_resend_once(servo, STS_REG_TORQUE_LIMIT, limit);
+    return verify16_resend_once(servo, STS_REG_TORQUE_LIMIT, (uint16_t)limit);
 }
 
-sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint8_t new_id) {
+sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -267,11 +273,11 @@ sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint8_t new_id) {
     }
 
     sts_servo_t probe = *servo;
-    probe.id = new_id;
+    probe.id = (uint8_t)new_id;
     res = STS_servo_ping(&probe);
     if (res != STS_OK && res != STS_ERR_HARDWARE) {
         return STS_ERR_VERIFY;
     }
-    servo->id = new_id;
+    servo->id = (uint8_t)new_id;
     return STS_OK;
 }
