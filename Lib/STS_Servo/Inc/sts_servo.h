@@ -76,7 +76,6 @@ typedef struct sts_servo_t {
     sts_bus_t *bus;    /**< Pointer to the bus this servo is connected to */
     uint8_t id;        /**< Unique ID of the servo (0-253) */
     uint8_t is_online; /**< Connection status (STS_ONLINE/STS_OFFLINE) */
-    sts_operating_mode_t  current_mode;
 } sts_servo_t;
 
 /**
@@ -88,12 +87,12 @@ sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t 
  * @brief Initializes a servo handle.
  * @param servo Pointer to the servo handle to initialize.
  * @param bus   Pointer to an initialized bus handle.
- * @param id    The hardware ID of the servo (must be < 254).
+ * @param id    The hardware ID of the servo (must be < 254), compared as 32 bits.
  * @return STS_OK on success, 
  * STS_ERR_NULL_PTR if servo/bus are NULL,
- * STS_ERR_INVALID_PARAM if ID is 254 or 255.
+ * STS_ERR_INVALID_PARAM if ID is 254 or above.
  */
-sts_result_t STS_Servo_Init(sts_servo_t *servo, sts_bus_t *bus, uint8_t id);
+sts_result_t STS_Servo_Init(sts_servo_t *servo, sts_bus_t *bus, uint32_t id);
 
 /**
  * @brief  Safe wrapper for HAL transmission.
@@ -139,7 +138,7 @@ typedef void (*sts_scan_cb_t)(uint8_t id, sts_result_t result, void *ctx);
  *        more receive timeout.
  * @param bus      Initialised bus handle.
  * @param first_id First ID to ping (0 to 253).
- * @param last_id  Last ID to ping (first_id to 253).
+ * @param last_id  Last ID to ping (first_id to 253). Both IDs are compared as 32 bits.
  * @param on_ping  Optional callback after every ping; NULL for none.
  * @param ctx      Passed to on_ping.
  * @param[out] found_id The answering ID; written only when STS_OK is returned.
@@ -147,7 +146,7 @@ typedef void (*sts_scan_cb_t)(uint8_t id, sts_result_t result, void *ctx);
  *         non-timeout ping result. STS_ERR_NULL_PTR or STS_ERR_INVALID_PARAM for bad arguments,
  *         with nothing sent.
  */
-sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint8_t first_id, uint8_t last_id,
+sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
                           sts_scan_cb_t on_ping, void *ctx, uint8_t *found_id);
 
 

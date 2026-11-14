@@ -60,12 +60,12 @@ typedef enum {
 /**
  * @brief Enables or disables motor torque output.
  * @param servo Pointer to an initialised servo handle.
- * @param enable Non-zero to enable torque, zero to disable (free spin).
+ * @param enable 0 to disable (free spin) or 1 to enable torque. Any other value is rejected, compared as 32 bits.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint8_t enable);
+sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
 
 /**
  * @brief Sets the operating mode of the servo.
@@ -73,6 +73,8 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint8_t enable);
  * @param mode The desired operating mode (Position, Speed, PWM, Step).
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
+ * @note The driver keeps no record of the mode. Call the target function that matches the mode the
+ *       servo is in: STS_SetTargetPosition and STS_SetTargetStep write the same register.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
 sts_result_t STS_SetOperatingMode(sts_servo_t *servo, sts_operating_mode_t mode);
@@ -80,12 +82,12 @@ sts_result_t STS_SetOperatingMode(sts_servo_t *servo, sts_operating_mode_t mode)
 /**
  * @brief Sets the absolute target position for the servo.
  * @param servo Pointer to an initialised servo handle.
- * @param position 0 to STS_MAX_POSITION.
+ * @param position 0 to STS_MAX_POSITION, compared as 32 bits.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint16_t position);
+sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position);
 
 /**
  * @brief Reads the current actual position from the servo.
@@ -107,73 +109,58 @@ sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out);
  * @brief Sets the target speed and direction of the servo.
  * @note In Mode 1 (Speed) and 3 (Step), dictates movement vector. In Mode 0 (Position), acts as a speed limit.
  * @param servo Pointer to an initialized servo handle.
- * @param speed The target speed magnitude (0 to STS_MAX_SPEED).
+ * @param speed The target speed magnitude (0 to STS_MAX_SPEED), compared as 32 bits.
  * @param dir The desired rotation direction (STS_DIR_CCW or STS_DIR_CW).
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or speciifc error code.
  */
-sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint16_t speed, sts_direction_t dir);
+sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, sts_direction_t dir);
 
 /**
  * @brief Sets the acceleration profile for servo movements.
  * @param servo Pointer to an initialized servo handle.
- * @param acceleration The acceleration rate (0 to STS_MAX_ACCELERATION).
+ * @param acceleration The acceleration rate (0 to STS_MAX_ACCELERATION), compared as 32 bits.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint8_t acceleration);
-
-/**
- * @brief Universal target wrapper that routes the command based on current mode.
- * @note In Speed, PWM and Step modes the sign gives the direction (negative = CW) and the
- *       magnitude must not exceed STS_MAX_SPEED, STS_MAX_PWM or STS_MAX_STEP. In Position mode
- *       the target must be 0 to STS_MAX_POSITION. Out-of-range targets are rejected, never
- *       clamped or wrapped, and nothing is sent.
- * @param servo Pointer to an initialized servo handle.
- * @param target The desired target value. Bounds depend on active mode.
- * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
- *       argument errors send nothing. Read-back advice: see the file header.
- * @return sts_result_t STS_OK on success, STS_ERR_INVALID_PARAM if the target is out of range
- *         for the active mode or the mode is invalid, or the transaction's error code.
- */
-sts_result_t STS_SetTarget(sts_servo_t *servo, int32_t target);
+sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration);
 
 /**
  * @brief Commands the servo to move a relative number of steps.
  * @note Servo must be in Step Mode (Mode 3).
  * @param servo Pointer to an initialized servo handle.
- * @param steps Number of relative steps to execute (0 to STS_MAX_STEP).
+ * @param steps Number of relative steps to execute (0 to STS_MAX_STEP), compared as 32 bits.
  * @param dir The direction of rotation (STS_DIR_CW or STS_DIR_CCW).
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint16_t steps, sts_direction_t dir);
+sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, sts_direction_t dir);
 
 /**
  * @brief Sets the open-loop PWM duty cycle (effort) applied to motor coils.
  * @note Servo must be in PWM Mode (Mode 2).
  * @param servo Pointer to an initialized servo handle.
- * @param pwm Raw PWM effort value (0 to STS_MAX_PWM).
+ * @param pwm Raw PWM effort value (0 to STS_MAX_PWM), compared as 32 bits.
  * @param dir The direction to apply force (STS_DIR_CW or STS_DIR_CCW).
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint16_t pwm, sts_direction_t dir);
+sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, sts_direction_t dir);
 
 /**
  * @brief Sets the dynamic (RAM) maximum torque limit.
  * @note Safe for continuous dynamic updates. Reverts to EEPROM default on power cycle.
  * @param servo Pointer to an initialized servo handle.
- * @param limit Max torque value (0 to STS_MAX_TORQUE). 0 disables torque.
+ * @param limit Max torque value (0 to STS_MAX_TORQUE), compared as 32 bits. 0 disables torque.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specifc error code.
  */
-sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint16_t limit);
+sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint32_t limit);
 
 /**
  * @brief Reads the current physical load/effort of the motor.
@@ -212,24 +199,24 @@ sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out);
  * @note Must be unlocked (0) before modifying registers 0x00 to 0x20, 
  * and immediately locked (1) afterward to prevent flash corruption.
  * @param servo Pointer to an initialized servo handle.
- * @param lock EEPROM_LOCK to protect, EEPROM_UNLOCK to unprotect.
+ * @param lock EEPROM_UNLOCK (zero) to unprotect; any other 32-bit value protects, as EEPROM_LOCK does.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint8_t lock);
+sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock);
 
 /**
  * @brief Assigns a new permanent ID to the servo.
  * @note EEPROM must be unlocked prior to calling. Changes take effect immediately.
  * @warning DANGER: Unlocks EEPROM. Repeated writes will PERMANENTLY DAMAGE the servo hardware.
  * @param servo Pointer to an initialized servo handle.
- * @param new_id The new ID (0 to STS_ID_BROADCAST_SYNC).
+ * @param new_id The new ID (0 to STS_ID_BROADCAST_SYNC), compared as 32 bits.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, STS_ERR_INVALID_PARAM if ID is out of bounds.
  */
-sts_result_t STS_SetID(sts_servo_t *servo, uint8_t new_id);
+sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
 
 /**
  * @name Verified writes
@@ -244,13 +231,13 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint8_t new_id);
  */
 
 /** @brief STS_SetTorqueEnable, confirmed by reading 0x28 back; re-sent once if needed. */
-sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint8_t enable);
+sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable);
 
-/** @brief STS_SetOperatingMode, confirmed by reading 0x21 back; re-sent once if needed. Does not change current_mode. */
+/** @brief STS_SetOperatingMode, confirmed by reading 0x21 back; re-sent once if needed. */
 sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, sts_operating_mode_t mode);
 
 /** @brief STS_SetTorqueLimit, confirmed by reading 0x30 back; re-sent once if needed. */
-sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint16_t limit);
+sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint32_t limit);
 
 /**
  * @brief STS_SetID, confirmed by a ping at new_id; never re-sent.
@@ -258,8 +245,8 @@ sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint16_t limit);
  *        STS_ERR_HARDWARE confirms the change and servo->id becomes new_id. new_id must be free on the bus:
  *        another servo already at new_id would answer the ping and confirm a change that did not happen.
  * @return STS_OK confirmed; STS_ERR_VERIFY not confirmed (servo->id unchanged); STS_ERR_INVALID_PARAM for
- *         new_id 254 or 255 or a broadcast handle, STS_ERR_NULL_PTR for NULL, with nothing sent.
+ *         new_id 254 or above or a broadcast handle, STS_ERR_NULL_PTR for NULL, with nothing sent.
  */
-sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint8_t new_id);
+sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id);
 
 /** @} */
