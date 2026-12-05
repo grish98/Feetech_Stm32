@@ -46,6 +46,22 @@ Two configuration notes apply when reading the total:
 1. The baseline and intermediate campaigns ran against an earlier test fixture whose skips are explained in the postmortem below. Their transactions are still valid observations of bus behaviour, because a skipped test still exchanged packets.
 2. The first three campaigns ran with the defensive RX flush loop present in the port; the fourth ran without it. The total therefore spans two firmware configurations and should be read as cumulative bus exposure, not as 390,385 transactions of one fixed build.
 
+## Position tolerance
+
+The suite counts a goal as reached when the servo is within 25 steps of it, about 2.2 degrees. The value comes from what this servo does with the settings it was read with on the bench: position gain 32, integral gain 0, minimum start-up force 0 and a dead zone of 1 step.
+
+With those settings the drive depends only on the distance to the goal. The load reading rose by 8 units for each step of error beyond the dead zone, and nothing increases the drive while a small error remains. The servo therefore comes to rest wherever friction is larger than that drive, and it stays there with its moving flag clear and no error reported.
+
+Measured resting errors on this bench:
+
+- 20 steps at the end of the slow acceleration move, holding at 2980 for a goal of 3000 with a load reading of 152, in 6 of 30 runs
+- 11 steps at the home position after 10 of 70 complete runs, with the tolerance then at 10
+- up to 13 steps at the start positions of the other moves
+
+The tolerance is the largest of these plus 5 steps. A servo that rests up to 25 steps from a goal passes the suite, so the suite does not prove positioning finer than that. Why the shaft needed that much drive to move on this bench was not established. A servo configured with an integral gain or a start-up force would be expected to rest closer; that was not tested.
+
+When the acceleration move times out or takes longer than 3500 ms, the suite prints a position and load trace of the move and the servo's end state. Each stress run starts by printing the servo's stored control settings as raw register bytes.
+
 ## Scope of these numbers
 
 These are direct observations from a single bench: one MCU, one servo, one cable, one power supply, one ambient environment. Repeated transactions across that bench are not independent trials. A systematic fault, such as a marginal pull-up or a temperature-dependent timing edge, would affect all transactions or none of them, so a zero-failure result cannot be extrapolated into a general per-transaction reliability figure for the design.
