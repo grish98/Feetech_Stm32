@@ -8,6 +8,9 @@
 
 #define TELEM_MAX_SAMPLES  512U
 #define ACCEL_DEFAULT      0U
+/* Steps from a goal that count as reached, for test moves and homing.
+ * See "Position tolerance" in docs/hardware-validation.md. */
+#define POS_TOLERANCE      25U
 
 typedef struct {
     int16_t  load;

@@ -11,7 +11,6 @@
 
 #define TARGET_POS_TEST        3000U
 #define START_POS_OFFSET       1000U
-#define POS_TOLERANCE          15U
 
 #define VOLT_MIN               90U
 #define VOLT_MAX               130U
@@ -37,6 +36,9 @@
 #define MAX_SPEED_MARGIN       150U   // upper bound = target + margin; catches uncapped runs while tolerating <100ms EMI bursts
 #define TARGET_SLOW_ACCEL      10U    // lower register value = slower ramp on STS servos
 #define MIN_SLOW_MOVE_TIME_MS  1500U  // 2000-step move (1000→3000): measured 2662–2849 ms with accel=10 (200-run campaign); uncapped (accel=0) ~360ms; threshold sits midway
+#define ACCEL_TRACE_SAMPLES    20U    // one sample per ACCEL_TRACE_PERIOD_MS covers the 8 s move timeout
+#define ACCEL_TRACE_PERIOD_MS  500U
+#define ACCEL_SLOW_MOVE_MS     3500U  // measured moves take 2673 to 2948 ms; longer ones are traced
 #define MOVING_TEST_TARGET     2000U  // mid-range stop position; avoids overshoot at the edge (position 0)
 
 
@@ -374,6 +376,10 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
     uint32_t start_time           = HAL_GetTick();
     uint8_t  target_reached_accel = 0;
     uint8_t  consecutive_errors   = 0;
+    uint16_t trace_ms[ACCEL_TRACE_SAMPLES];
+    uint16_t trace_pos[ACCEL_TRACE_SAMPLES];
+    int16_t  trace_load[ACCEL_TRACE_SAMPLES];
+    uint8_t  trace_n = 0U;
 
     while (1) {
         res = STS_GetPresentPosition(servo, &test_report.pos);
@@ -384,6 +390,16 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
             continue;
         }
         consecutive_errors = 0U;
+
+        uint32_t elapsed_ms = HAL_GetTick() - start_time;
+        if (trace_n < ACCEL_TRACE_SAMPLES && elapsed_ms >= ((uint32_t)trace_n * ACCEL_TRACE_PERIOD_MS)) {
+            int16_t trace_ld = 0;
+            (void)STS_GetPresentLoad(servo, &trace_ld);
+            trace_ms[trace_n]   = (uint16_t)elapsed_ms;
+            trace_pos[trace_n]  = test_report.pos;
+            trace_load[trace_n] = trace_ld;
+            trace_n++;
+        }
 
         if (test_report.pos >= (TARGET_POS_TEST - POS_TOLERANCE) &&
             test_report.pos <= (TARGET_POS_TEST + POS_TOLERANCE)) {
@@ -402,6 +418,36 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
 
     SEGGER_RTT_printf(0, ">> Telemetry - Accel Move Time: %d ms\n", total_move_time);
     SEGGER_RTT_printf(0, ">> Accel reg post-move: %d (expected %d)\n", accel_post_move, TARGET_SLOW_ACCEL);
+
+    /* A move that timed out or ran slow: show how it went and the state the servo ended in. */
+    if (target_reached_accel == 0U || total_move_time > ACCEL_SLOW_MOVE_MS) {
+        for (uint8_t i = 0U; i < trace_n; i++) {
+            SEGGER_RTT_printf(0, ">> Accel trace: t=%dms pos=%d load=%d\n",
+                              (int)trace_ms[i], (int)trace_pos[i], (int)trace_load[i]);
+            HAL_Delay(5U); /* lets the debug probe drain the 1 KB log buffer */
+        }
+        uint16_t end_pos = 0xFFFFU;
+        uint16_t end_goal = 0xFFFFU;
+        int16_t  end_load = 0;
+        int16_t  end_speed = 0;
+        uint8_t  end_moving = 0xFFU;
+        uint8_t  end_torque = 0xFFU;
+        uint8_t  end_status = 0xFFU;
+        sts_result_t r_pos    = STS_GetPresentPosition(servo, &end_pos);
+        sts_result_t r_goal   = STS_Read16(servo, STS_REG_GOAL_POSITION, &end_goal);
+        sts_result_t r_load   = STS_GetPresentLoad(servo, &end_load);
+        sts_result_t r_speed  = STS_GetPresentSpeed(servo, &end_speed);
+        sts_result_t r_moving = STS_GetMovingStatus(servo, &end_moving);
+        sts_result_t r_torque = STS_Read8(servo, STS_REG_TORQUE_ENABLE, &end_torque);
+        sts_result_t r_status = STS_Read8(servo, STS_REG_STATUS_ERROR, &end_status);
+        SEGGER_RTT_printf(0, ">> Accel end state: pos=%d goal=%d load=%d speed=%d\n",
+                          (int)end_pos, (int)end_goal, (int)end_load, (int)end_speed);
+        SEGGER_RTT_printf(0, ">> Accel end state: moving=%d torque=%d status=0x%02X\n",
+                          (int)end_moving, (int)end_torque, (unsigned int)end_status);
+        SEGGER_RTT_printf(0, ">> Accel end state read results: %d %d %d %d %d %d %d (0 = read OK)\n",
+                          (int)r_pos, (int)r_goal, (int)r_load, (int)r_speed,
+                          (int)r_moving, (int)r_torque, (int)r_status);
+    }
 
     TEST_ASSERT(target_reached_accel, 19, STS_ERR_TIMEOUT, "Accel move timed out — servo did not reach target");
 
@@ -577,8 +623,31 @@ test_end:
     return (outcome == HW_RUN_FAILED) ? 1U : 0U;
 }
 
+/* Prints the servo's stored control settings as raw bytes, one register per line. */
+static void PrintServoControlSettings(sts_servo_t *servo) {
+    static const uint8_t addrs[] = {
+        0x10U, 0x11U,                       /* maximum torque, low and high byte */
+        0x15U, 0x16U, 0x17U,                /* position loop P, D and I gain */
+        0x18U, 0x19U,                       /* minimum start-up force */
+        0x1AU, 0x1BU,                       /* dead zone, each direction */
+        0x1CU, 0x1DU, 0x1EU,                /* protection current, angular resolution */
+        0x21U, 0x22U, 0x23U, 0x24U,         /* mode, protective torque, protection time, overload torque */
+        0x25U, 0x26U, 0x27U                 /* speed loop P, over-current time, speed loop I */
+    };
+    SEGGER_RTT_WriteString(0, "--- Servo control settings (raw register bytes) ---\n");
+    for (uint8_t i = 0U; i < (uint8_t)sizeof(addrs); i++) {
+        uint8_t value = 0U;
+        sts_result_t res = STS_Read8(servo, addrs[i], &value);
+        SEGGER_RTT_printf(0, ">> Reg 0x%02X = %d (read result %d)\n",
+                          (unsigned int)addrs[i], (int)value, (int)res);
+        HAL_Delay(5U); /* lets the debug probe drain the 1 KB log buffer */
+    }
+}
+
 void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
     hw_stress_totals_t totals = {0};
+
+    PrintServoControlSettings(servo);
 
     /* Bus counters never reset; capture baseline so the summary shows deltas
      * for this stress run only, even if the bus was used before. */

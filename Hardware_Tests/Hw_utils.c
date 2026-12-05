@@ -10,7 +10,7 @@ telem_sample_t    telem_buf[TELEM_MAX_SAMPLES];
 uint16_t          telem_count  = 0U;
 
 #define TEARDOWN_TARGET_POS  2048
-#define TEARDOWN_TOLERANCE   10
+#define HOMING_TOLERANCE     ((int)POS_TOLERANCE)
 #define TEARDOWN_TIMEOUT_MS  5000
 #define POLL_INTERVAL_MS     20
 
@@ -59,7 +59,7 @@ sts_result_t STS_Setup(sts_servo_t *servo) {
 
     uint16_t current_pos;
     if (STS_GetPresentPosition(servo, &current_pos) == STS_OK) {
-        if (abs(current_pos - TEARDOWN_TARGET_POS) <= 10) {
+        if (abs(current_pos - TEARDOWN_TARGET_POS) <= HOMING_TOLERANCE) {
             SEGGER_RTT_WriteString(0, "Servo already at home position. Skipping move.\n");
             return STS_OK;
         }
@@ -72,7 +72,7 @@ sts_result_t STS_Setup(sts_servo_t *servo) {
     uint8_t  target_reached = 0;
     while ((HAL_GetTick() - start_time) < 2000U) {
         if (STS_GetPresentPosition(servo, &current_pos) == STS_OK) {
-            if (abs(current_pos - TEARDOWN_TARGET_POS) <= 10) {
+            if (abs(current_pos - TEARDOWN_TARGET_POS) <= HOMING_TOLERANCE) {
                 target_reached = 1;
                 break;
             }
@@ -122,7 +122,7 @@ sts_result_t STS_Teardown(sts_servo_t *servo) {
         uint16_t current_pos;
         if (STS_GetPresentPosition(servo, &current_pos) == STS_OK) {
             test_report.pos = current_pos;
-            if (abs(current_pos - TEARDOWN_TARGET_POS) <= TEARDOWN_TOLERANCE) {
+            if (abs(current_pos - TEARDOWN_TARGET_POS) <= HOMING_TOLERANCE) {
                 target_reached = 1;
                 break;
             }
