@@ -501,6 +501,8 @@ static sts_result_t Test_MovingStatus(sts_servo_t *servo) {
 }
 
 uint8_t STS_RunIntegrationTests(sts_servo_t *servo) {
+    sts_result_t phase_res = STS_OK;
+
     memset(&test_report, 0, sizeof(sts_test_report_t));
     SEGGER_RTT_WriteString(0, "\n\n=== STARTING INTEGRATION TESTS ===\n");
 
@@ -514,7 +516,12 @@ uint8_t STS_RunIntegrationTests(sts_servo_t *servo) {
         goto test_end;
     }
 
-    if (STS_Setup(servo) != STS_OK) {
+    phase_res = STS_Setup(servo);
+#ifdef HW_FORCE_SETUP_FAILURE
+    phase_res = STS_ERR_TIMEOUT; /* bench check of the run accounting: report the setup as failed */
+#endif
+    if (phase_res != STS_OK) {
+        HwReport_Fail(&test_report, HW_TEST_ID_SETUP, phase_res);
         SEGGER_RTT_WriteString(0, "CRITICAL: Setup homing failed. Aborting further tests.\n");
         goto test_end;
     }
@@ -545,21 +552,29 @@ uint8_t STS_RunIntegrationTests(sts_servo_t *servo) {
     }
 
 test_end:
-    if (STS_Teardown(servo) != STS_OK) {
-        test_report.tests_failed++;
+    phase_res = STS_Teardown(servo);
+#ifdef HW_FORCE_TEARDOWN_FAILURE
+    phase_res = STS_ERR_TIMEOUT; /* bench check of the run accounting: report the teardown as failed */
+#endif
+    if (phase_res != STS_OK) {
+        HwReport_TeardownFail(&test_report, phase_res);
         SEGGER_RTT_WriteString(0, "\n>> NOTE: Hardware left in an UNSAFE state.\n");
     }
 
     SEGGER_RTT_printf(0, "\n=== TEST SUITE COMPLETE ===\n");
     SEGGER_RTT_printf(0, "Passed: %d / %d\n", test_report.tests_passed, test_report.total_test_run);
 
-    if (HwReport_ClassifyRun(&test_report) == HW_RUN_FAILED) {
+    hw_run_outcome_t outcome = HwReport_ClassifyRun(&test_report);
+    if (test_report.tests_failed > 0U) {
         SEGGER_RTT_printf(0, ">> STATUS: FAILED (Last Error ID: %d)\n\n", test_report.last_failed_test_id);
+    } else if (outcome == HW_RUN_FAILED) {
+        SEGGER_RTT_printf(0, ">> STATUS: FAILED (incomplete: %d of %d tests ran)\n\n",
+                          test_report.total_test_run, (int)HW_TESTS_PER_RUN);
     } else {
         SEGGER_RTT_printf(0, ">> STATUS: ALL TESTS PASSED!\n\n");
     }
 
-    return test_report.tests_failed;
+    return (outcome == HW_RUN_FAILED) ? 1U : 0U;
 }
 
 void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
@@ -593,10 +608,12 @@ void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
     SEGGER_RTT_printf(0, "Pass (skipped):    %lu  (%lu skipped tests total)\n",
                       totals.run_pass_skip, totals.total_skips);
     SEGGER_RTT_printf(0, "Fail:              %lu\n", totals.run_fail);
+    SEGGER_RTT_printf(0, "Incomplete:        %lu  (failed runs with no counted failure)\n", totals.run_incomplete);
     SEGGER_RTT_printf(0, "Quiescence waits:  %lu  (gate was load-bearing this many times)\n",
                       totals.total_quiescence_waits);
     SEGGER_RTT_printf(0, "Pass rate:     %lu%%  (%lu / %lu)\n",
                       HwReport_PassRatePercent(total_pass, iterations), total_pass, iterations);
+    SEGGER_RTT_printf(0, "Tests passed:  %lu / %lu\n", totals.tests_passed, iterations * HW_TESTS_PER_RUN);
 
     SEGGER_RTT_printf(0, "--- UART bus counters ---\n");
     SEGGER_RTT_printf(0, "Transactions:  %lu\n", total_tx);
@@ -621,6 +638,8 @@ void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
     }
     if (any == 0U) {
         SEGGER_RTT_printf(0, "  (none)\n");
+    } else {
+        SEGGER_RTT_printf(0, "  IDs 33 to 35: quiescence gates. 36: setup. 37: teardown.\n");
     }
     SEGGER_RTT_printf(0, "==============================================\n");
 }

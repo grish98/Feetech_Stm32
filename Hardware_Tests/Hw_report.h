@@ -8,7 +8,10 @@
 #include <stdint.h>
 #include "sts_protocol.h"
 
-#define HW_REPORT_MAX_TEST_ID  35U  /**< Highest test ID a failed run is attributed to */
+#define HW_TESTS_PER_RUN       32U  /**< Numbered tests a complete run executes */
+#define HW_TEST_ID_SETUP       36U  /**< Failed-run ID of a failed setup */
+#define HW_TEST_ID_TEARDOWN    37U  /**< Failed-run ID of a failed teardown */
+#define HW_REPORT_MAX_TEST_ID  37U  /**< Highest test ID a failed run is attributed to */
 
 typedef struct {
     uint8_t total_test_run;
@@ -30,7 +33,7 @@ typedef struct {
 typedef enum {
     HW_RUN_PASS_CLEAN = 0, /**< No failure and no skip */
     HW_RUN_PASS_SKIPPED,   /**< No failure, at least one skip */
-    HW_RUN_FAILED          /**< At least one failure */
+    HW_RUN_FAILED          /**< At least one failure, or not exactly HW_TESTS_PER_RUN tests executed */
 } hw_run_outcome_t;
 
 /** Totals over the runs of one stress test. */
@@ -38,8 +41,10 @@ typedef struct {
     uint32_t run_pass_clean;
     uint32_t run_pass_skip;
     uint32_t run_fail;
+    uint32_t run_incomplete;         /**< Failed runs with no counted failure: the test count was wrong */
     uint32_t total_skips;
     uint32_t total_quiescence_waits;
+    uint32_t tests_passed;           /**< Passed tests over all runs */
     uint16_t fail_counts[HW_REPORT_MAX_TEST_ID + 1U]; /**< Failed runs by test ID; index 0 is unused */
 } hw_stress_totals_t;
 
@@ -52,11 +57,14 @@ void HwReport_Fail(sts_test_report_t *report, uint8_t test_id, sts_result_t erro
 /** Counts one executed test that was skipped. */
 void HwReport_Skip(sts_test_report_t *report);
 
+/** Counts a failed teardown. The run keeps the ID and code of an earlier failure if it has one. */
+void HwReport_TeardownFail(sts_test_report_t *report, sts_result_t error_code);
+
 /** Classifies a finished run from its report. */
 hw_run_outcome_t HwReport_ClassifyRun(const sts_test_report_t *report);
 
 /** Adds one finished run to the stress totals. */
 void HwReport_Accumulate(hw_stress_totals_t *totals, const sts_test_report_t *report);
 
-/** Whole-number percentage of the runs that passed, rounded down. runs must not be 0. */
+/** Whole-number percentage of the runs that passed, rounded down; 0 when there are no runs. */
 uint32_t HwReport_PassRatePercent(uint32_t passed_runs, uint32_t runs);

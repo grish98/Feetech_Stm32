@@ -20,6 +20,11 @@ Wiring mode: select via STM32_UART_SetHalfDuplex() below:
 #include "Hw_Tests.h"
 #include "SEGGER_RTT.h"
 
+/* Stress runs at start-up. A build can set another count, for example a short bench run. */
+#ifndef APP_STRESS_RUN_COUNT
+#define APP_STRESS_RUN_COUNT 200U
+#endif
+
 extern UART_HandleTypeDef huart2;
 
 /* Prints every scan ping; waits 10 ms after each one that found nothing. */
@@ -63,6 +68,6 @@ static sts_servo_t servo_1 = {0};
   STS_SetTorqueEnable(&servo_1, 1);
   HAL_Delay(50);
 
-  STS_RunStressTest(&servo_1, 200U);
+  STS_RunStressTest(&servo_1, APP_STRESS_RUN_COUNT);
 
 }

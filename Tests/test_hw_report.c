@@ -28,8 +28,10 @@
 #define GUARD_WORDS       4U
 #define GUARD_PATTERN     0xA5A5U
 #define NO_FAIL_ID        0U
-#define HIGHEST_FAIL_ID   35U     /* the highest ID with a histogram entry */
-#define UNKNOWN_FAIL_ID   36U     /* one past it */
+#define SETUP_FAIL_ID     36U
+#define TEARDOWN_FAIL_ID  37U
+#define HIGHEST_FAIL_ID   37U     /* the highest ID with a histogram entry */
+#define UNKNOWN_FAIL_ID   38U     /* one past it */
 
 static sts_test_report_t  report;
 static hw_stress_totals_t expected_totals;
@@ -131,6 +133,39 @@ void test_HwReport_Skip_Counts_One_Run_And_One_Skip(void) {
     TEST_ASSERT_EQUAL_MEMORY(&expected, &actual, sizeof(expected));
 }
 
+/* A teardown that fails after every test passed is the run's failure: it gets the teardown ID. */
+void test_HwReport_TeardownFail_First_Failure_Records_Teardown_Id(void) {
+    sts_test_report_t expected;
+    sts_test_report_t actual;
+    seed_report(&expected);
+    expected.tests_failed        = 0U;
+    expected.last_failed_test_id = NO_FAIL_ID;
+    expected.last_error_code     = STS_OK;
+    memcpy(&actual, &expected, sizeof(actual));
+
+    HwReport_TeardownFail(&actual, STS_ERR_TIMEOUT);
+
+    expected.total_test_run      = 11U;
+    expected.tests_failed        = 1U;
+    expected.last_failed_test_id = TEARDOWN_FAIL_ID;
+    expected.last_error_code     = STS_ERR_TIMEOUT;
+    TEST_ASSERT_EQUAL_MEMORY(&expected, &actual, sizeof(expected));
+}
+
+/* After an earlier failure the run stays attributed to that test. */
+void test_HwReport_TeardownFail_After_Earlier_Failure_Keeps_Its_Id(void) {
+    sts_test_report_t expected;
+    sts_test_report_t actual;
+    seed_report(&expected);
+    expected.tests_failed = 1U;
+    memcpy(&actual, &expected, sizeof(actual));
+
+    HwReport_TeardownFail(&actual, STS_ERR_TIMEOUT);
+
+    expected.tests_failed = 2U;
+    TEST_ASSERT_EQUAL_MEMORY(&expected, &actual, sizeof(expected));
+}
+
 /* ==========================================================================
  * RUN OUTCOME
  * ========================================================================== */
@@ -153,13 +188,23 @@ void test_HwReport_ClassifyRun_Any_Failure_Is_Failed(void) {
 
     set_run(21U, 19U, 1U, 1U, 0U, 21U);
     TEST_ASSERT_EQUAL_INT(HW_RUN_FAILED, HwReport_ClassifyRun(&report));
+
+    set_run(TESTS_PER_RUN, TESTS_PER_RUN - 1U, 1U, 0U, 0U, TESTS_PER_RUN);
+    TEST_ASSERT_EQUAL_INT(HW_RUN_FAILED, HwReport_ClassifyRun(&report));
 }
 
-/* A run that stopped after six tests with no failure counted is classified by its counters alone. */
-void test_HwReport_ClassifyRun_Short_Run_Without_Failure_Is_Clean(void) {
+/* A run that stopped after six tests has not passed, even with no failure counted. */
+void test_HwReport_ClassifyRun_Short_Run_Without_Failure_Is_Failed(void) {
     set_run(SHORT_RUN_TESTS, SHORT_RUN_TESTS, 0U, 0U, 0U, NO_FAIL_ID);
 
-    TEST_ASSERT_EQUAL_INT(HW_RUN_PASS_CLEAN, HwReport_ClassifyRun(&report));
+    TEST_ASSERT_EQUAL_INT(HW_RUN_FAILED, HwReport_ClassifyRun(&report));
+}
+
+/* More tests than the suite has means the expected count is stale: not a pass either. */
+void test_HwReport_ClassifyRun_Extra_Test_Without_Failure_Is_Failed(void) {
+    set_run(TESTS_PER_RUN + 1U, TESTS_PER_RUN + 1U, 0U, 0U, 0U, NO_FAIL_ID);
+
+    TEST_ASSERT_EQUAL_INT(HW_RUN_FAILED, HwReport_ClassifyRun(&report));
 }
 
 /* ==========================================================================
@@ -172,6 +217,7 @@ void test_HwReport_Accumulate_Clean_Run(void) {
     HwReport_Accumulate(&stress.totals, &report);
 
     expected_totals.run_pass_clean = 1U;
+    expected_totals.tests_passed   = TESTS_PER_RUN;
     assert_totals_as_expected();
 }
 
@@ -183,6 +229,7 @@ void test_HwReport_Accumulate_Skipped_Run(void) {
     expected_totals.run_pass_skip          = 1U;
     expected_totals.total_skips            = 2U;
     expected_totals.total_quiescence_waits = 3U;
+    expected_totals.tests_passed           = TESTS_PER_RUN - 2U;
     assert_totals_as_expected();
 }
 
@@ -199,6 +246,7 @@ void test_HwReport_Accumulate_Failed_Run_Counts_Its_Test_Id(void) {
 
     expected_totals.run_fail                     = 2U;
     expected_totals.fail_counts[HIGHEST_FAIL_ID] = 1U;
+    expected_totals.tests_passed                 = 26U;
     assert_totals_as_expected();
 }
 
@@ -207,7 +255,8 @@ void test_HwReport_Accumulate_Failure_Without_Id_Is_Not_Attributed(void) {
 
     HwReport_Accumulate(&stress.totals, &report);
 
-    expected_totals.run_fail = 1U;
+    expected_totals.run_fail     = 1U;
+    expected_totals.tests_passed = TESTS_PER_RUN;
     assert_totals_as_expected();
 }
 
@@ -216,7 +265,8 @@ void test_HwReport_Accumulate_Id_Above_Range_Is_Not_Attributed(void) {
 
     HwReport_Accumulate(&stress.totals, &report);
 
-    expected_totals.run_fail = 1U;
+    expected_totals.run_fail     = 1U;
+    expected_totals.tests_passed = 8U;
     assert_totals_as_expected();
 }
 
@@ -229,6 +279,43 @@ void test_HwReport_Accumulate_Failed_Run_Still_Adds_Skips_And_Waits(void) {
     expected_totals.fail_counts[25]        = 1U;
     expected_totals.total_skips            = 1U;
     expected_totals.total_quiescence_waits = 2U;
+    expected_totals.tests_passed           = 23U;
+    assert_totals_as_expected();
+}
+
+/* A run with the wrong number of tests and no counted failure is a failed run with nothing to attribute. */
+void test_HwReport_Accumulate_Incomplete_Run_Is_Failed_And_Counted_Incomplete(void) {
+    set_run(SHORT_RUN_TESTS, SHORT_RUN_TESTS, 0U, 0U, 0U, NO_FAIL_ID);
+
+    HwReport_Accumulate(&stress.totals, &report);
+
+    expected_totals.run_fail       = 1U;
+    expected_totals.run_incomplete = 1U;
+    expected_totals.tests_passed   = SHORT_RUN_TESTS;
+    assert_totals_as_expected();
+}
+
+void test_HwReport_Accumulate_Setup_Failure_Has_Its_Own_Histogram_Entry(void) {
+    set_run(SHORT_RUN_TESTS, SHORT_RUN_TESTS, 0U, 0U, 0U, NO_FAIL_ID);
+    HwReport_Fail(&report, HW_TEST_ID_SETUP, STS_ERR_TIMEOUT);
+
+    HwReport_Accumulate(&stress.totals, &report);
+
+    expected_totals.run_fail                   = 1U;
+    expected_totals.tests_passed               = SHORT_RUN_TESTS;
+    expected_totals.fail_counts[SETUP_FAIL_ID] = 1U;
+    assert_totals_as_expected();
+}
+
+void test_HwReport_Accumulate_Teardown_Failure_Has_Its_Own_Histogram_Entry(void) {
+    set_run(TESTS_PER_RUN, TESTS_PER_RUN, 0U, 0U, 0U, NO_FAIL_ID);
+    HwReport_TeardownFail(&report, STS_ERR_TIMEOUT);
+
+    HwReport_Accumulate(&stress.totals, &report);
+
+    expected_totals.run_fail                      = 1U;
+    expected_totals.tests_passed                  = TESTS_PER_RUN;
+    expected_totals.fail_counts[TEARDOWN_FAIL_ID] = 1U;
     assert_totals_as_expected();
 }
 
@@ -248,6 +335,7 @@ void test_HwReport_Accumulate_Sums_Across_Runs(void) {
     expected_totals.total_skips            = 1U;
     expected_totals.total_quiescence_waits = 3U;
     expected_totals.fail_counts[14]        = 1U;
+    expected_totals.tests_passed           = 108U;
     assert_totals_as_expected();
 }
 
@@ -257,7 +345,12 @@ void test_HwReport_Accumulate_Sums_Across_Runs(void) {
 
 void test_HwReport_PassRatePercent_Rounds_Down(void) {
     TEST_ASSERT_EQUAL_UINT32(100U, HwReport_PassRatePercent(200U, 200U));
+    TEST_ASSERT_EQUAL_UINT32(100U, HwReport_PassRatePercent(1U, 1U));
     TEST_ASSERT_EQUAL_UINT32(99U, HwReport_PassRatePercent(199U, 200U));
     TEST_ASSERT_EQUAL_UINT32(33U, HwReport_PassRatePercent(1U, 3U));
     TEST_ASSERT_EQUAL_UINT32(0U, HwReport_PassRatePercent(0U, 5U));
+}
+
+void test_HwReport_PassRatePercent_Zero_Runs_Is_Zero(void) {
+    TEST_ASSERT_EQUAL_UINT32(0U, HwReport_PassRatePercent(0U, 0U));
 }

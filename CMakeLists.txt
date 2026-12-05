@@ -104,6 +104,22 @@ if(IS_ARM_BUILD)
 
     add_executable(${CMAKE_PROJECT_NAME} ${FIRMWARE_SOURCES} ${DRIVER_SOURCES})
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE STM32F103xB)
+
+    # Bench checks of the on-target suite's own run accounting. Both are off in normal builds.
+    option(HW_FORCE_SETUP_FAILURE "On-target suite reports every setup as failed" OFF)
+    option(HW_FORCE_TEARDOWN_FAILURE "On-target suite reports every teardown as failed" OFF)
+    if(HW_FORCE_SETUP_FAILURE)
+        target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE HW_FORCE_SETUP_FAILURE)
+    endif()
+    if(HW_FORCE_TEARDOWN_FAILURE)
+        target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE HW_FORCE_TEARDOWN_FAILURE)
+    endif()
+
+    # Stress runs the application starts with. Empty keeps the application's own default.
+    set(APP_STRESS_RUN_COUNT "" CACHE STRING "Number of stress runs at start-up")
+    if(APP_STRESS_RUN_COUNT)
+        target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE APP_STRESS_RUN_COUNT=${APP_STRESS_RUN_COUNT}U)
+    endif()
     #target_link_options(${CMAKE_PROJECT_NAME} PRIVATE 
     #    "-T${CMAKE_CURRENT_SOURCE_DIR}/STM32F103XX_FLASH.ld"
     #)
