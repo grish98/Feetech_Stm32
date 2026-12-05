@@ -30,7 +30,7 @@ An intermittent test failure was traced to state persisting between test runs ra
 - **Granular error reporting**: separate result codes distinguish validation, protocol, transport, timeout, and device faults
 - **Portable**: written in C11 with fixed-width types; no platform-specific dependencies in the core
 - **Broad command coverage**: position, speed, acceleration, PWM, step, torque, telemetry, EEPROM, and ID control, with verified variants for torque enable, operating mode, torque limit, and ID changes
-- **428 host unit tests** (Unity/CTest), 40 of them self-tests of the scripted test transport and 5 of the example application's start-up, plus an on-target hardware integration and stress suite
+- **443 host unit tests** (Unity/CTest), 40 of them self-tests of the scripted test transport, 5 of the example application's start-up and 15 of the hardware suite's run accounting, plus an on-target hardware integration and stress suite
 
 ---
 
@@ -181,7 +181,7 @@ cmake --build build_native --config Debug
 ctest --test-dir build_native -C Debug --output-on-failure
 ```
 
-All 428 tests should pass across four suites: 40 in the protocol layer, 329 in the service suite (289 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, and 5 for the example application's start-up, built on the host with the HAL, RTT and port faked. A fifth CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
+All 443 tests should pass across five suites: 40 in the protocol layer, 329 in the service suite (289 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, 15 for the hardware suite's run accounting, and 5 for the example application's start-up, built on the host with the HAL, RTT and port faked. A sixth CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
 
 ### Build the API documentation
 

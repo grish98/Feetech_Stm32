@@ -408,8 +408,7 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
     if (accel_start_pos <= (START_POS_OFFSET + POS_TOLERANCE)) {
         if (total_move_time < MIN_SLOW_MOVE_TIME_MS) {
 
-            test_report.total_test_run++;
-            test_report.tests_skipped++;
+            HwReport_Skip(&test_report);
             SEGGER_RTT_printf(0, "SKIP Test 20 (move=%dms < %dms, accel_post=%d — move time below measured band, see #8)\n",
                               total_move_time, MIN_SLOW_MOVE_TIME_MS, accel_post_move);
         } else {
@@ -417,8 +416,7 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
                         "Slow accel move completed too quickly ");
         }
     } else {
-        test_report.total_test_run++;
-        test_report.tests_skipped++;
+        HwReport_Skip(&test_report);
         SEGGER_RTT_printf(0, "SKIP Test 20 (settle timeout, start=%d — timing invalid)\n",
                           accel_start_pos);
     }
@@ -555,7 +553,7 @@ test_end:
     SEGGER_RTT_printf(0, "\n=== TEST SUITE COMPLETE ===\n");
     SEGGER_RTT_printf(0, "Passed: %d / %d\n", test_report.tests_passed, test_report.total_test_run);
 
-    if (test_report.tests_failed > 0) {
+    if (HwReport_ClassifyRun(&test_report) == HW_RUN_FAILED) {
         SEGGER_RTT_printf(0, ">> STATUS: FAILED (Last Error ID: %d)\n\n", test_report.last_failed_test_id);
     } else {
         SEGGER_RTT_printf(0, ">> STATUS: ALL TESTS PASSED!\n\n");
@@ -565,12 +563,7 @@ test_end:
 }
 
 void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
-    uint32_t run_pass_clean         = 0U;
-    uint32_t run_pass_skip          = 0U;
-    uint32_t run_fail               = 0U;
-    uint32_t total_skips            = 0U;
-    uint32_t total_quiescence_waits = 0U;
-    uint16_t fail_counts[36U]       = {0U};
+    hw_stress_totals_t totals = {0};
 
     /* Bus counters never reset; capture baseline so the summary shows deltas
      * for this stress run only, even if the bus was used before. */
@@ -583,23 +576,7 @@ void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
         SEGGER_RTT_printf(0, "\n>>> STRESS RUN %lu / %lu <<<\n", i + 1UL, iterations);
 
         STS_RunIntegrationTests(servo);
-
-        total_skips            += test_report.tests_skipped;
-        total_quiescence_waits += test_report.quiescence_waits;
-
-        if (test_report.tests_failed == 0U) {
-            if (test_report.tests_skipped > 0U) {
-                run_pass_skip++;
-            } else {
-                run_pass_clean++;
-            }
-        } else {
-            run_fail++;
-            uint8_t fid = test_report.last_failed_test_id;
-            if (fid >= 1U && fid <= 35U) {
-                fail_counts[fid]++;
-            }
-        }
+        HwReport_Accumulate(&totals, &test_report);
 
         HAL_Delay(500U);
     }
@@ -609,16 +586,17 @@ void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
     uint32_t total_save = servo->bus->retry_saves        - base_save;
     uint32_t total_hard = servo->bus->hard_failures      - base_hard;
 
-    uint32_t total_pass = run_pass_clean + run_pass_skip;
+    uint32_t total_pass = totals.run_pass_clean + totals.run_pass_skip;
 
     SEGGER_RTT_printf(0, "\n======= STRESS TEST SUMMARY (%lu runs) =======\n", iterations);
-    SEGGER_RTT_printf(0, "Pass (clean):      %lu\n", run_pass_clean);
-    SEGGER_RTT_printf(0, "Pass (skipped):    %lu  (%lu skipped tests total)\n", run_pass_skip, total_skips);
-    SEGGER_RTT_printf(0, "Fail:              %lu\n", run_fail);
+    SEGGER_RTT_printf(0, "Pass (clean):      %lu\n", totals.run_pass_clean);
+    SEGGER_RTT_printf(0, "Pass (skipped):    %lu  (%lu skipped tests total)\n",
+                      totals.run_pass_skip, totals.total_skips);
+    SEGGER_RTT_printf(0, "Fail:              %lu\n", totals.run_fail);
     SEGGER_RTT_printf(0, "Quiescence waits:  %lu  (gate was load-bearing this many times)\n",
-                      total_quiescence_waits);
+                      totals.total_quiescence_waits);
     SEGGER_RTT_printf(0, "Pass rate:     %lu%%  (%lu / %lu)\n",
-                      (total_pass * 100UL) / iterations, total_pass, iterations);
+                      HwReport_PassRatePercent(total_pass, iterations), total_pass, iterations);
 
     SEGGER_RTT_printf(0, "--- UART bus counters ---\n");
     SEGGER_RTT_printf(0, "Transactions:  %lu\n", total_tx);
@@ -635,9 +613,9 @@ void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
 
     SEGGER_RTT_printf(0, "--- Test failures ---\n");
     uint8_t any = 0U;
-    for (uint8_t t = 1U; t <= 35U; t++) {
-        if (fail_counts[t] > 0U) {
-            SEGGER_RTT_printf(0, "  Test %2d: %u\n", (int)t, (unsigned int)fail_counts[t]);
+    for (uint8_t t = 1U; t <= HW_REPORT_MAX_TEST_ID; t++) {
+        if (totals.fail_counts[t] > 0U) {
+            SEGGER_RTT_printf(0, "  Test %2d: %u\n", (int)t, (unsigned int)totals.fail_counts[t]);
             any = 1U;
         }
     }

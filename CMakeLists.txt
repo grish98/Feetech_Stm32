@@ -38,6 +38,7 @@ set(FIRMWARE_SOURCES
     Segger_RTT/SEGGER_RTT.c    
     Hardware_Tests/Hw_Tests.c  
     Hardware_Tests/Hw_utils.c    
+    Hardware_Tests/Hw_report.c
 )
 
 # PC Only 
@@ -67,6 +68,14 @@ set(TEST_SCRIPT_FAIL_SOURCES
     Tests/test_runner_script_fail.c
     Tests/test_sts_utils.c
     Tests/Unity/unity.c
+)
+
+# The on-target suite's run accounting stands alone: no HAL, RTT or port
+set(TEST_HW_REPORT_SOURCES
+    Tests/test_runner_hw_report.c
+    Tests/test_hw_report.c
+    Tests/Unity/unity.c
+    Hardware_Tests/Hw_report.c
 )
 
 # The example application's start-up, with HAL, RTT, port and stress runner faked
@@ -147,6 +156,16 @@ else()
     )
     add_test(NAME RingBufferTests COMMAND test_ring_buffer)
 
+    # ---  Hardware Suite Run Accounting Test Executable ---
+    add_executable(test_hw_report ${TEST_HW_REPORT_SOURCES})
+    target_include_directories(test_hw_report PRIVATE
+        Hardware_Tests
+        Lib/STS_Servo/Inc
+        Tests
+        Tests/Unity
+    )
+    add_test(NAME HwReportTests COMMAND test_hw_report)
+
     # ---  Scripted Transport Failure Check: both tests must fail through the default handler ---
     add_executable(test_script_fail ${TEST_SCRIPT_FAIL_SOURCES} ${DRIVER_SOURCES})
     target_include_directories(test_script_fail PRIVATE
@@ -172,7 +191,8 @@ else()
         "test_Default_Handler_Fails_The_Test:FAIL[^\r\n]*transmit cap exceeded.*test_Null_Hook_Falls_Back_To_Default_Handler:FAIL[^\r\n]*transmit cap exceeded.*-[\r\n]+2 Tests 2 Failures 0 Ignored")
 
     # A hung test fails the run instead of stalling it; each suite takes well under a second.
-    set_tests_properties(ProtocolTests ServoTests RingBufferTests ScriptFailTests AppTests PROPERTIES TIMEOUT 10)
+    set_tests_properties(ProtocolTests ServoTests RingBufferTests HwReportTests ScriptFailTests AppTests
+                         PROPERTIES TIMEOUT 10)
 
     # --- Doxygen Section ---
     find_package(Doxygen)
