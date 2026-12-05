@@ -33,13 +33,27 @@ void         Telem_Reset(void);
 void         Telem_Record(int16_t load, uint16_t pos);
 load_stats_t Telem_ComputeStats(void);
 
+/* Fails the run under test_id when the condition is false. Counts nothing when it holds. */
+#define TEST_REQUIRE(condition, test_id, error_code, error_msg) \
+    do { \
+        if (!(condition)) { \
+            HwReport_Fail(&test_report, (test_id), (error_code)); \
+            SEGGER_RTT_printf(0, "FAIL Test %d: %s (Error: %d)\n", (int)(test_id), error_msg, (int)(error_code)); \
+            return error_code; \
+        } \
+    } while(0)
+
+/* Runs one driver call a test depends on and fails the run under test_id if it does not return STS_OK. */
+#define PREP_CHECK(call, test_id, what) \
+    do { \
+        sts_result_t prep_res_ = (call); \
+        TEST_REQUIRE(prep_res_ == STS_OK, (test_id), prep_res_, what); \
+    } while(0)
+
 #define ASSERT_QUIESCENT(servo, label, test_id) \
     do { \
-        if (WaitServoQuiescent((servo), (label)) != STS_OK) { \
-            HwReport_Fail(&test_report, (test_id), STS_ERR_TIMEOUT); \
-            SEGGER_RTT_printf(0, "FAIL Test %d: servo stuck before move\n", (int)(test_id)); \
-            return STS_ERR_TIMEOUT; \
-        } \
+        sts_result_t gate_res_ = WaitServoQuiescent((servo), (label)); \
+        TEST_REQUIRE(gate_res_ == STS_OK, (test_id), gate_res_, "servo not at rest before the move, or its state unreadable"); \
     } while(0)
 
 #define TEST_ASSERT(condition, test_id, error_code, error_msg) \
@@ -56,3 +70,6 @@ load_stats_t Telem_ComputeStats(void);
 
 sts_result_t STS_Setup(sts_servo_t *servo);
 sts_result_t STS_Teardown(sts_servo_t *servo);
+
+/** Writes 0 to a 16-bit register and reads it back, up to 3 tries. STS_OK only once it reads 0. */
+sts_result_t Hw_ClearRegister16(sts_servo_t *servo, uint8_t reg_addr);

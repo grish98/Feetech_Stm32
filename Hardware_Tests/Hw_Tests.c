@@ -31,6 +31,13 @@
 #define TORQUE_OFF 0U
 #define TORQUE_ON  1U
 
+/* Failure IDs of calls a test group depends on. Like the quiescence gates (33 to 35),
+ * they are counted only when they fail. */
+#define TEST_ID_PREP_POS       41U
+#define TEST_ID_PREP_SPEED     42U
+#define TEST_ID_PREP_ACCEL     43U
+#define TEST_ID_PREP_MOVING    44U
+
 #define TARGET_TEST_SPEED      1000U  // steps/s
 #define MIN_SPEED              750U   // steps/s; below target to tolerate ramp-up averaging
 #define MAX_SPEED_MARGIN       150U   // upper bound = target + margin; catches uncapped runs while tolerating <100ms EMI bursts
@@ -75,12 +82,20 @@ static sts_result_t WaitServoQuiescent(sts_servo_t *servo, const char *label) {
     int16_t  spd = 0;
     int16_t  ld  = 0;
     uint16_t gs  = 0xFFFFU;
-    STS_GetMovingStatus(servo, &mv);
-    STS_GetPresentSpeed(servo, &spd);
-    STS_GetPresentLoad(servo, &ld);
-    STS_Read16(servo, STS_REG_GOAL_SPEED, &gs);
+    sts_result_t r_mv  = STS_GetMovingStatus(servo, &mv);
+    sts_result_t r_spd = STS_GetPresentSpeed(servo, &spd);
+    sts_result_t r_ld  = STS_GetPresentLoad(servo, &ld);
+    sts_result_t r_gs  = STS_Read16(servo, STS_REG_GOAL_SPEED, &gs);
     SEGGER_RTT_printf(0, ">> Pre-move [%s]: moving=%d  speed=%d  load=%d  goal_speed=%d\n",
                       label, mv, spd, ld, gs);
+    if (r_mv != STS_OK || r_spd != STS_OK || r_ld != STS_OK || r_gs != STS_OK) {
+        SEGGER_RTT_printf(0, ">> Pre-move [%s]: read failed (results %d %d %d %d)\n",
+                          label, (int)r_mv, (int)r_spd, (int)r_ld, (int)r_gs);
+        if (r_mv != STS_OK)  { return r_mv; }
+        if (r_spd != STS_OK) { return r_spd; }
+        if (r_ld != STS_OK)  { return r_ld; }
+        return r_gs;
+    }
     if (mv != 0U) {
         test_report.quiescence_waits++;
         uint32_t wait_start = HAL_GetTick();
@@ -101,24 +116,14 @@ static sts_result_t WaitServoQuiescent(sts_servo_t *servo, const char *label) {
 static sts_result_t Test_Pos(sts_servo_t *servo) {
     SEGGER_RTT_WriteString(0, "--- Position Control Validation ---\n");
 
-    for (uint8_t i = 0U; i < 3U; i++) {
-        uint16_t rb = 0xFFFFU;
-        STS_Write16(servo, STS_REG_GOAL_TIME, 0U);
-        STS_Read16(servo, STS_REG_GOAL_TIME, &rb);
-        if (rb == 0U) { break; }
-    }
-    for (uint8_t i = 0U; i < 3U; i++) {
-        uint16_t rb = 0xFFFFU;
-        STS_Write16(servo, STS_REG_GOAL_SPEED, 0U);
-        STS_Read16(servo, STS_REG_GOAL_SPEED, &rb);
-        if (rb == 0U) { break; }
-    }
-    STS_SetTargetAcceleration(servo, ACCEL_DEFAULT);
+    PREP_CHECK(Hw_ClearRegister16(servo, STS_REG_GOAL_TIME), TEST_ID_PREP_POS, "Goal time not cleared");
+    PREP_CHECK(Hw_ClearRegister16(servo, STS_REG_GOAL_SPEED), TEST_ID_PREP_POS, "Goal speed not cleared");
+    PREP_CHECK(STS_SetTargetAcceleration(servo, ACCEL_DEFAULT), TEST_ID_PREP_POS, "Acceleration write failed");
     HAL_Delay(50U);
 
     Telem_Reset();
 
-    STS_SetTargetPosition(servo, START_POS_OFFSET);
+    PREP_CHECK(STS_SetTargetPosition(servo, START_POS_OFFSET), TEST_ID_PREP_POS, "Move to start failed");
     uint32_t settle_elapsed = 0U;
     {
         uint32_t settle_start = HAL_GetTick();
@@ -131,15 +136,18 @@ static sts_result_t Test_Pos(sts_servo_t *servo) {
         settle_elapsed = HAL_GetTick() - settle_start;
     }
     uint16_t pos_after_settle = 0U;
-    STS_GetPresentPosition(servo, &pos_after_settle);
+    PREP_CHECK(STS_GetPresentPosition(servo, &pos_after_settle), TEST_ID_PREP_POS, "Position read after settle failed");
     SEGGER_RTT_printf(0, ">> Settle: final=%d  elapsed=%dms  (target ~%d)\n",
                       pos_after_settle, settle_elapsed, START_POS_OFFSET);
     HAL_Delay(50U);
 
-    STS_SetTorqueLimit(servo, TEST_TORQUE_LIMIT);
+    PREP_CHECK(STS_SetTorqueLimit(servo, TEST_TORQUE_LIMIT), TEST_ID_PREP_POS, "Torque limit write failed");
     uint16_t torque_rb = 0U;
-    STS_Read16(servo, STS_REG_TORQUE_LIMIT, &torque_rb);
+    sts_result_t torque_rb_res = STS_Read16(servo, STS_REG_TORQUE_LIMIT, &torque_rb);
     SEGGER_RTT_printf(0, ">> Torque Limit: commanded=%d, readback=%d\n", TEST_TORQUE_LIMIT, torque_rb);
+    sts_result_t torque_rb_err = (torque_rb_res != STS_OK) ? torque_rb_res : STS_ERR_HARDWARE;
+    TEST_ASSERT(torque_rb_res == STS_OK && torque_rb == TEST_TORQUE_LIMIT, 38, torque_rb_err,
+                "Torque limit did not read back as written");
 
     ASSERT_QUIESCENT(servo, "Pos", 33);
 
@@ -194,31 +202,33 @@ static sts_result_t Test_Pos(sts_servo_t *servo) {
     TEST_ASSERT(target_reached, 9, STS_ERR_TIMEOUT, "Servo failed to reach commanded state");
 
     HAL_Delay(DELAY_POST_MOVE);
-    STS_GetPresentLoad(servo, &test_report.holding_load);
+    sts_result_t hold_res = STS_GetPresentLoad(servo, &test_report.holding_load);
 
     load_stats_t ls = Telem_ComputeStats();
     SEGGER_RTT_printf(0, ">> Load Profile:  n=%-3d  mean=%-5d  peak=%-5d  stddev=%d\n",
                       ls.n, ls.mean, ls.peak, ls.stddev);
     SEGGER_RTT_printf(0, ">> Holding Load:  %d\n", test_report.holding_load);
 
-    TEST_ASSERT(abs(ls.peak) <= TEST_TORQUE_LIMIT, 10, STS_ERR_HARDWARE,
-                "Peak load exceeded torque limit — hardware ignored the limit register");
-    TEST_ASSERT(test_report.holding_load >= HOLDING_LOAD_MIN &&
-                test_report.holding_load <= HOLDING_LOAD_MAX, 11, STS_ERR_HARDWARE,
-                "Holding load out of expected range — servo straining at target");
+    TEST_ASSERT(ls.n >= 1U && abs(ls.peak) <= TEST_TORQUE_LIMIT, 10, STS_ERR_HARDWARE,
+                "No load sample taken, or peak load above the torque limit");
+    sts_result_t hold_err = (hold_res != STS_OK) ? hold_res : STS_ERR_HARDWARE;
+    TEST_ASSERT(hold_res == STS_OK &&
+                test_report.holding_load >= HOLDING_LOAD_MIN &&
+                test_report.holding_load <= HOLDING_LOAD_MAX, 11, hold_err,
+                "Holding load unreadable or out of the expected range");
 
-    STS_SetTorqueLimit(servo, STS_MAX_TORQUE);
+    PREP_CHECK(STS_SetTorqueLimit(servo, STS_MAX_TORQUE), TEST_ID_PREP_POS, "Torque limit restore failed");
     return STS_OK;
 }
 
 static sts_result_t Test_Speed(sts_servo_t *servo) {
     SEGGER_RTT_WriteString(0, "--- Speed Profiling Validation ---\n");
 
-    STS_Write16(servo, STS_REG_GOAL_TIME,  0U);
-    STS_Write16(servo, STS_REG_GOAL_SPEED, 0U);
-    STS_SetTargetAcceleration(servo, ACCEL_DEFAULT);
+    PREP_CHECK(STS_Write16(servo, STS_REG_GOAL_TIME,  0U), TEST_ID_PREP_SPEED, "Goal time write failed");
+    PREP_CHECK(STS_Write16(servo, STS_REG_GOAL_SPEED, 0U), TEST_ID_PREP_SPEED, "Goal speed write failed");
+    PREP_CHECK(STS_SetTargetAcceleration(servo, ACCEL_DEFAULT), TEST_ID_PREP_SPEED, "Acceleration write failed");
 
-    STS_SetTargetPosition(servo, START_POS_OFFSET);
+    PREP_CHECK(STS_SetTargetPosition(servo, START_POS_OFFSET), TEST_ID_PREP_SPEED, "Move to start failed");
     {
         uint32_t settle_start = HAL_GetTick();
         uint16_t settle_pos   = TARGET_POS_TEST;
@@ -230,7 +240,7 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
     }
 
     uint16_t start_pos = 0;
-    STS_GetPresentPosition(servo, &start_pos);
+    PREP_CHECK(STS_GetPresentPosition(servo, &start_pos), TEST_ID_PREP_SPEED, "Start position read failed");
     SEGGER_RTT_printf(0, ">> Start Pos: %d (should be ~%d)\n", start_pos, START_POS_OFFSET);
 
 /* 50ms idle gap before writing Goal Speed — historical mitigation. The
@@ -239,15 +249,16 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
  * redundant; confirm by removal in a harness subtraction pass (#8). */
     HAL_Delay(50U);
 
-    sts_result_t speed_res = STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW);
-    if (speed_res != STS_OK) {
-        SEGGER_RTT_printf(0, "WARN: Goal Speed write failed (err: %d)\n", speed_res);
-    }
+    PREP_CHECK(STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW), TEST_ID_PREP_SPEED,
+               "Goal speed write failed");
 
     uint16_t goal_speed_rb = 0U;
-    STS_Read16(servo, STS_REG_GOAL_SPEED, &goal_speed_rb);
+    sts_result_t speed_rb_res = STS_Read16(servo, STS_REG_GOAL_SPEED, &goal_speed_rb);
     SEGGER_RTT_printf(0, ">> Goal Speed: commanded=%d, readback=%d (steps/s)\n",
                       TARGET_TEST_SPEED, goal_speed_rb);
+    sts_result_t speed_rb_err = (speed_rb_res != STS_OK) ? speed_rb_res : STS_ERR_HARDWARE;
+    TEST_ASSERT(speed_rb_res == STS_OK && goal_speed_rb == TARGET_TEST_SPEED, 39, speed_rb_err,
+                "Goal speed did not read back as written");
 
     ASSERT_QUIESCENT(servo, "Speed", 34);
 
@@ -255,9 +266,12 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
     TEST_ASSERT(res == STS_OK, 12, res, "UART Tx Failed: Speed Move Command");
 
     uint16_t post_cmd_speed_rb = 0U;
-    STS_Read16(servo, STS_REG_GOAL_SPEED, &post_cmd_speed_rb);
+    sts_result_t post_rb_res = STS_Read16(servo, STS_REG_GOAL_SPEED, &post_cmd_speed_rb);
     SEGGER_RTT_printf(0, ">> Goal Speed post-position-cmd: %d (expected %d)\n",
                       post_cmd_speed_rb, TARGET_TEST_SPEED);
+    sts_result_t post_rb_err = (post_rb_res != STS_OK) ? post_rb_res : STS_ERR_HARDWARE;
+    TEST_ASSERT(post_rb_res == STS_OK && post_cmd_speed_rb == TARGET_TEST_SPEED, 40, post_rb_err,
+                "Goal speed changed after the position command");
 
     uint32_t start_time         = HAL_GetTick();
     uint32_t last_rearm_ms      = 0U;
@@ -272,7 +286,11 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
             consecutive_errors++;
             total_errors++;
 
-            STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW);
+            /* A failed re-arm here counts as another bus error, so test 13 reports a dead bus. */
+            if (STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW) != STS_OK) {
+                consecutive_errors++;
+                total_errors++;
+            }
             last_rearm_ms = HAL_GetTick() - start_time;
             if (consecutive_errors >= 5U) break;
             HAL_Delay(50U);
@@ -286,7 +304,8 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
          * retained pending subtraction pass. */
         uint32_t elapsed_ms = HAL_GetTick() - start_time;
         if (elapsed_ms - last_rearm_ms >= 100U) {
-            STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW);
+            PREP_CHECK(STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW), TEST_ID_PREP_SPEED,
+                       "Goal speed re-arm failed");
             last_rearm_ms = elapsed_ms;
         }
 
@@ -308,10 +327,11 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
 
     uint32_t end_time = HAL_GetTick();
 
-    STS_SetTargetSpeed(servo, 0, STS_DIR_CCW);
+    sts_result_t speed_clear_res = STS_SetTargetSpeed(servo, 0, STS_DIR_CCW);
 
     TEST_ASSERT(loop_res == STS_OK, 13, loop_res, "UART Rx Failed: Bus dead (5 consecutive failures)");
     TEST_ASSERT(target_reached, 14, STS_ERR_TIMEOUT, "Servo failed to reach commanded state");
+    TEST_REQUIRE(speed_clear_res == STS_OK, TEST_ID_PREP_SPEED, speed_clear_res, "Goal speed clear after the move failed");
 
     uint32_t total_time_ms = end_time - start_time;
     if (total_time_ms == 0) {
@@ -334,9 +354,9 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
 static sts_result_t Test_Accel(sts_servo_t *servo) {
     SEGGER_RTT_WriteString(0, "--- Acceleration Command Validation ---\n");
 
-    STS_Write16(servo, STS_REG_GOAL_TIME,  0U);
-    STS_Write16(servo, STS_REG_GOAL_SPEED, 0U);
-    STS_SetTargetPosition(servo, START_POS_OFFSET);
+    PREP_CHECK(STS_Write16(servo, STS_REG_GOAL_TIME,  0U), TEST_ID_PREP_ACCEL, "Goal time write failed");
+    PREP_CHECK(STS_Write16(servo, STS_REG_GOAL_SPEED, 0U), TEST_ID_PREP_ACCEL, "Goal speed write failed");
+    PREP_CHECK(STS_SetTargetPosition(servo, START_POS_OFFSET), TEST_ID_PREP_ACCEL, "Move to start failed");
     {
         uint32_t settle_start = HAL_GetTick();
         uint16_t settle_pos   = TARGET_POS_TEST;
@@ -349,7 +369,7 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
     HAL_Delay(50U);
 
     uint16_t accel_start_pos = 0xFFFFU;
-    STS_GetPresentPosition(servo, &accel_start_pos);
+    PREP_CHECK(STS_GetPresentPosition(servo, &accel_start_pos), TEST_ID_PREP_ACCEL, "Start position read failed");
     SEGGER_RTT_printf(0, ">> Accel Start Pos: %d (should be ~%d)\n", accel_start_pos, START_POS_OFFSET);
 
     sts_result_t res = STS_SetTargetAcceleration(servo, TARGET_SLOW_ACCEL);
@@ -371,7 +391,7 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
      * (~360ms), which MIN_SLOW_MOVE_TIME_MS catches. */
     /* goal_speed in [Accel] log: 0 = accel profile active (2662–2849ms, accel=10), non-zero = constant-speed (~2013ms at cap=1000) */
     ASSERT_QUIESCENT(servo, "Accel", 35);
-    STS_SetTargetPosition(servo, TARGET_POS_TEST);
+    PREP_CHECK(STS_SetTargetPosition(servo, TARGET_POS_TEST), TEST_ID_PREP_ACCEL, "Move command failed");
 
     uint32_t start_time           = HAL_GetTick();
     uint8_t  target_reached_accel = 0;
@@ -414,10 +434,14 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
     uint32_t total_move_time = HAL_GetTick() - start_time;
 
     uint8_t accel_post_move = 0U;
-    STS_Read8(servo, STS_REG_ACCELERATION, &accel_post_move);
+    sts_result_t accel_post_res = STS_Read8(servo, STS_REG_ACCELERATION, &accel_post_move);
 
     SEGGER_RTT_printf(0, ">> Telemetry - Accel Move Time: %d ms\n", total_move_time);
     SEGGER_RTT_printf(0, ">> Accel reg post-move: %d (expected %d)\n", accel_post_move, TARGET_SLOW_ACCEL);
+    if (accel_post_res != STS_OK) {
+        SEGGER_RTT_printf(0, ">> Accel reg post-move read failed (Err: %d); the value above is not a reading\n",
+                          (int)accel_post_res);
+    }
 
     /* A move that timed out or ran slow: show how it went and the state the servo ended in. */
     if (target_reached_accel == 0U || total_move_time > ACCEL_SLOW_MOVE_MS) {
@@ -450,24 +474,23 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
     }
 
     TEST_ASSERT(target_reached_accel, 19, STS_ERR_TIMEOUT, "Accel move timed out — servo did not reach target");
+    TEST_REQUIRE(accel_post_res == STS_OK, TEST_ID_PREP_ACCEL, accel_post_res, "Acceleration read after the move failed");
 
-    if (accel_start_pos <= (START_POS_OFFSET + POS_TOLERANCE)) {
-        if (total_move_time < MIN_SLOW_MOVE_TIME_MS) {
-
-            HwReport_Skip(&test_report);
-            SEGGER_RTT_printf(0, "SKIP Test 20 (move=%dms < %dms, accel_post=%d — move time below measured band, see #8)\n",
-                              total_move_time, MIN_SLOW_MOVE_TIME_MS, accel_post_move);
-        } else {
-            TEST_ASSERT(total_move_time >= MIN_SLOW_MOVE_TIME_MS, 20, STS_ERR_HARDWARE,
-                        "Slow accel move completed too quickly ");
-        }
-    } else {
-        HwReport_Skip(&test_report);
-        SEGGER_RTT_printf(0, "SKIP Test 20 (settle timeout, start=%d — timing invalid)\n",
+    /* Test 20 has one outcome: the move started from the start position and took at least the slow-ramp time. */
+    uint8_t start_valid = (accel_start_pos >= (START_POS_OFFSET - POS_TOLERANCE) &&
+                           accel_start_pos <= (START_POS_OFFSET + POS_TOLERANCE)) ? 1U : 0U;
+    uint8_t slow_enough = (total_move_time >= MIN_SLOW_MOVE_TIME_MS) ? 1U : 0U;
+    if (start_valid == 0U) {
+        SEGGER_RTT_printf(0, ">> Test 20: move started at %d, outside the start tolerance, so its time proves nothing\n",
                           accel_start_pos);
+    } else if (slow_enough == 0U) {
+        SEGGER_RTT_printf(0, ">> Test 20: move took %dms, below the %dms a slow ramp needs (accel_post=%d)\n",
+                          total_move_time, MIN_SLOW_MOVE_TIME_MS, accel_post_move);
     }
+    TEST_ASSERT(start_valid == 1U && slow_enough == 1U, 20, STS_ERR_HARDWARE,
+                "Slow accel move not shown: bad start position or move too fast");
 
-    STS_SetTargetAcceleration(servo, ACCEL_DEFAULT);
+    PREP_CHECK(STS_SetTargetAcceleration(servo, ACCEL_DEFAULT), TEST_ID_PREP_ACCEL, "Acceleration restore failed");
     return STS_OK;
 }
 
@@ -485,13 +508,28 @@ static sts_result_t Test_Torque(sts_servo_t *servo) {
 
     TEST_ASSERT(disabled_load == 0, 23, STS_ERR_HARDWARE, "Protocol fault: Load not 0 when disabled");
 
+    uint16_t pos_before_cmd = 0xFFFFU;
+    sts_result_t before_res = STS_GetPresentPosition(servo, &pos_before_cmd);
+
     res = STS_SetTargetPosition(servo, START_POS_OFFSET);
     TEST_ASSERT(res == STS_OK, 24, res, "UART Tx Failed: Move Command");
     HAL_Delay(500);
 
     res = STS_GetPresentPosition(servo, &test_report.pos);
+    uint8_t torque_after_cmd = 0xFFU;
+    sts_result_t torque_res = STS_Read8(servo, STS_REG_TORQUE_ENABLE, &torque_after_cmd);
+    SEGGER_RTT_printf(0, ">> Torque-off move: before=%d (read result %d)  after 500ms=%d  goal=%d\n",
+                      (int)pos_before_cmd, (int)before_res, (int)test_report.pos, START_POS_OFFSET);
+    SEGGER_RTT_printf(0, ">> Torque-off move: torque enable now reads %d (read result %d)\n",
+                      (int)torque_after_cmd, (int)torque_res);
     TEST_ASSERT(res == STS_OK, 25, res, "UART Rx Failed: Position Read");
-    TEST_ASSERT(test_report.pos != START_POS_OFFSET, 26, STS_ERR_HARDWARE, "State fault: Motor accepted move command while disabled!");
+    /* Measured on this servo: a goal write turns torque back on and the servo moves. */
+    uint16_t moved = (pos_before_cmd > test_report.pos) ? (uint16_t)(pos_before_cmd - test_report.pos)
+                                                        : (uint16_t)(test_report.pos - pos_before_cmd);
+    sts_result_t reads_res = (before_res != STS_OK) ? before_res : torque_res;
+    TEST_ASSERT(reads_res == STS_OK && torque_after_cmd == TORQUE_ON && moved > POS_TOLERANCE, 26,
+                (reads_res != STS_OK) ? reads_res : STS_ERR_HARDWARE,
+                "Goal write with torque off did not turn torque on and move the servo");
 
     res = STS_SetTorqueEnable(servo, TORQUE_ON);
     TEST_ASSERT(res == STS_OK, 27, res, "UART Tx Failed: Re-enable Torque");
@@ -502,9 +540,9 @@ static sts_result_t Test_Torque(sts_servo_t *servo) {
 static sts_result_t Test_MovingStatus(sts_servo_t *servo) {
     SEGGER_RTT_WriteString(0, "--- Moving Status Validation ---\n");
 
-    STS_Write16(servo, STS_REG_GOAL_TIME,  0U);
-    STS_Write16(servo, STS_REG_GOAL_SPEED, 0U);
-    STS_SetTargetAcceleration(servo, ACCEL_DEFAULT);
+    PREP_CHECK(STS_Write16(servo, STS_REG_GOAL_TIME,  0U), TEST_ID_PREP_MOVING, "Goal time write failed");
+    PREP_CHECK(STS_Write16(servo, STS_REG_GOAL_SPEED, 0U), TEST_ID_PREP_MOVING, "Goal speed write failed");
+    PREP_CHECK(STS_SetTargetAcceleration(servo, ACCEL_DEFAULT), TEST_ID_PREP_MOVING, "Acceleration write failed");
 
     sts_result_t res = STS_SetTargetPosition(servo, MOVING_TEST_TARGET);
     TEST_ASSERT(res == STS_OK, 28, res, "UART Tx Failed: MovingStatus move command");
@@ -536,12 +574,13 @@ static sts_result_t Test_MovingStatus(sts_servo_t *servo) {
     HAL_Delay(200U);
     uint16_t final_pos = 0U;
     res = STS_GetMovingStatus(servo, &moving);
-    STS_GetPresentPosition(servo, &final_pos);
+    sts_result_t final_res = STS_GetPresentPosition(servo, &final_pos);
     SEGGER_RTT_printf(0, ">> Final pos after settle: %u (target ~%u)\n", final_pos, MOVING_TEST_TARGET);
-    TEST_ASSERT(res == STS_OK && moving == 0U &&
+    sts_result_t settle_res = (res != STS_OK) ? res : final_res;
+    TEST_ASSERT(settle_res == STS_OK && moving == 0U &&
                 final_pos >= (MOVING_TEST_TARGET - POS_TOLERANCE) &&
                 final_pos <= (MOVING_TEST_TARGET + POS_TOLERANCE),
-                32, STS_ERR_HARDWARE, "Moving flag not cleared or position out of tolerance after settling");
+                32, (settle_res != STS_OK) ? settle_res : STS_ERR_HARDWARE, "Moving flag not cleared or position out of tolerance after settling");
 
     return STS_OK;
 }
@@ -709,6 +748,7 @@ void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
         SEGGER_RTT_printf(0, "  (none)\n");
     } else {
         SEGGER_RTT_printf(0, "  IDs 33 to 35: quiescence gates. 36: setup. 37: teardown.\n");
+        SEGGER_RTT_printf(0, "  IDs 41 to 44: a call the position, speed, acceleration or moving test depends on.\n");
     }
     SEGGER_RTT_printf(0, "==============================================\n");
 }

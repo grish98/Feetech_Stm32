@@ -23,15 +23,15 @@
 #include <stdint.h>
 #include <string.h>
 
-#define TESTS_PER_RUN     32U     /* the suite's numbered tests */
+#define TESTS_PER_RUN     35U     /* the suite's numbered tests */
 #define SHORT_RUN_TESTS   6U      /* ping and sensor tests only: a run that stopped before setup */
 #define GUARD_WORDS       4U
 #define GUARD_PATTERN     0xA5A5U
 #define NO_FAIL_ID        0U
 #define SETUP_FAIL_ID     36U
 #define TEARDOWN_FAIL_ID  37U
-#define HIGHEST_FAIL_ID   37U     /* the highest ID with a histogram entry */
-#define UNKNOWN_FAIL_ID   38U     /* one past it */
+#define HIGHEST_FAIL_ID   44U     /* the highest ID with a histogram entry */
+#define UNKNOWN_FAIL_ID   45U     /* one past it */
 
 static sts_test_report_t  report;
 static hw_stress_totals_t expected_totals;
@@ -319,6 +319,12 @@ void test_HwReport_Accumulate_Teardown_Failure_Has_Its_Own_Histogram_Entry(void)
     assert_totals_as_expected();
 }
 
+/* The histogram has an entry for every ID up to the highest one the suite can report. */
+void test_HwReport_Histogram_Has_An_Entry_For_The_Highest_Id(void) {
+    TEST_ASSERT_EQUAL_UINT32(HIGHEST_FAIL_ID + 1U,
+                             sizeof(stress.totals.fail_counts) / sizeof(stress.totals.fail_counts[0]));
+}
+
 void test_HwReport_Accumulate_Sums_Across_Runs(void) {
     set_run(TESTS_PER_RUN, TESTS_PER_RUN, 0U, 0U, 1U, NO_FAIL_ID);
     HwReport_Accumulate(&stress.totals, &report);
@@ -335,7 +341,7 @@ void test_HwReport_Accumulate_Sums_Across_Runs(void) {
     expected_totals.total_skips            = 1U;
     expected_totals.total_quiescence_waits = 3U;
     expected_totals.fail_counts[14]        = 1U;
-    expected_totals.tests_passed           = 108U;
+    expected_totals.tests_passed           = (3U * TESTS_PER_RUN) - 1U + 13U;
     assert_totals_as_expected();
 }
 

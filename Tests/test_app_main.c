@@ -264,3 +264,33 @@ void test_App_Halts_With_No_Valid_Reply_Message(void) {
     TEST_ASSERT_EQUAL_UINT32(APP_LAST_ID, delays_10ms);
     TEST_ASSERT_EQUAL_UINT32(0U, stress_calls);
 }
+
+/* Torque enable is sent once and gets no reply: the app says so and halts before the stress run. */
+void test_App_Halts_When_Torque_Enable_Gets_No_Reply(void) {
+    const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
+                                  {ack_servo, APP_ACK_LEN, STS_OK}, {NULL, 0U, STS_OK} };
+    const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID};
+
+    TEST_ASSERT_EQUAL_INT(1, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
+    expect_scan_pings(pings, sizeof(pings));
+    expect_log(2U, "   ID 3: err=0\n>> Servo found at ID 3\n"
+                   ">> Torque enable failed (err=5). Stress run not started.\n");
+    TEST_ASSERT_EQUAL_UINT32(sizeof(pings) + 1U, tx_seen);
+    TEST_ASSERT_EQUAL_HEX8(STS_REG_TORQUE_ENABLE, app_script.tx_log[sizeof(pings)][APP_IDX_ADDRESS]);
+    TEST_ASSERT_EQUAL_UINT32(0U, delays_50ms);
+    TEST_ASSERT_EQUAL_UINT32(0U, stress_calls);
+}
+
+/* The servo answers the torque enable with a fault status: the app reports that error and halts. */
+void test_App_Halts_When_Torque_Enable_Reports_Fault(void) {
+    const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
+                                  {ack_servo, APP_ACK_LEN, STS_OK}, {ack_hw_servo, APP_ACK_LEN, STS_OK} };
+    const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID};
+
+    TEST_ASSERT_EQUAL_INT(1, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
+    expect_log(2U, "   ID 3: err=0\n>> Servo found at ID 3\n"
+                   ">> Torque enable failed (err=10). Stress run not started.\n");
+    TEST_ASSERT_EQUAL_UINT32(sizeof(pings) + 1U, tx_seen);
+    TEST_ASSERT_EQUAL_UINT32(0U, delays_50ms);
+    TEST_ASSERT_EQUAL_UINT32(0U, stress_calls);
+}

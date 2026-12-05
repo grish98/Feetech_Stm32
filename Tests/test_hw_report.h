@@ -43,6 +43,7 @@ extern void test_HwReport_Accumulate_Failed_Run_Still_Adds_Skips_And_Waits(void)
 extern void test_HwReport_Accumulate_Incomplete_Run_Is_Failed_And_Counted_Incomplete(void);
 extern void test_HwReport_Accumulate_Setup_Failure_Has_Its_Own_Histogram_Entry(void);
 extern void test_HwReport_Accumulate_Teardown_Failure_Has_Its_Own_Histogram_Entry(void);
+extern void test_HwReport_Histogram_Has_An_Entry_For_The_Highest_Id(void);
 extern void test_HwReport_Accumulate_Sums_Across_Runs(void);
 
 /* =========================================================================
