@@ -54,6 +54,30 @@ load_stats_t Telem_ComputeStats(void) {
     return s;
 }
 
+sts_result_t Hw_ClearRegister16(sts_servo_t *servo, uint8_t reg_addr) {
+    sts_result_t res = STS_ERR_HARDWARE;
+    for (uint8_t i = 0U; i < 3U; i++) {
+        uint16_t rb = 0xFFFFU;
+        res = STS_Write16(servo, reg_addr, 0U);
+        if (res == STS_OK) {
+            res = STS_Read16(servo, reg_addr, &rb);
+        }
+        if (res == STS_OK) {
+            if (rb == 0U) { return STS_OK; }
+            res = STS_ERR_HARDWARE; /* written and read, but not 0 */
+        }
+    }
+    return res;
+}
+
+/* Keeps the first failure of a teardown step and says which step it was. */
+static void teardown_note(sts_result_t *first_err, sts_result_t res, const char *what) {
+    if (res != STS_OK) {
+        SEGGER_RTT_printf(0, "Teardown: %s failed (Err: %d)\n", what, (int)res);
+        if (*first_err == STS_OK) { *first_err = res; }
+    }
+}
+
 sts_result_t STS_Setup(sts_servo_t *servo) {
     SEGGER_RTT_WriteString(0, "--- Homing Servo (Setup) ---\n");
 
@@ -94,27 +118,14 @@ sts_result_t STS_Teardown(sts_servo_t *servo) {
     SEGGER_RTT_WriteString(0, "--- Hardware Teardown ---\n");
 
     /* The servo's RAM registers survive STM32 resets as long as servo power is on.
-     * If a bare write fails silently (UART glitch), the old value stays and poisons
-     * the next test run. Write then read back; retry up to 3x until confirmed 0. */
-    for (uint8_t i = 0U; i < 3U; i++) {
-        uint16_t rb = 0xFFFFU;
-        STS_Write16(servo, STS_REG_GOAL_TIME, 0U);
-        STS_Read16(servo, STS_REG_GOAL_TIME, &rb);
-        if (rb == 0U) { break; }
-    }
-    for (uint8_t i = 0U; i < 3U; i++) {
-        uint16_t rb = 0xFFFFU;
-        STS_Write16(servo, STS_REG_GOAL_SPEED, 0U);
-        STS_Read16(servo, STS_REG_GOAL_SPEED, &rb);
-        if (rb == 0U) { break; }
-    }
-    STS_SetTorqueLimit(servo, STS_MAX_TORQUE);
-    STS_SetTargetAcceleration(servo, ACCEL_DEFAULT);
-
-    sts_result_t res = STS_SetTargetPosition(servo, TEARDOWN_TARGET_POS);
-    if (res != STS_OK) {
-        SEGGER_RTT_printf(0, "Teardown move failed (Err: %d)\n", res);
-    }
+     * A lost write would leave the old value to poison the next run, so each clear
+     * is read back. Every step is attempted; the first failure fails the teardown. */
+    sts_result_t first_err = STS_OK;
+    teardown_note(&first_err, Hw_ClearRegister16(servo, STS_REG_GOAL_TIME), "clearing goal time");
+    teardown_note(&first_err, Hw_ClearRegister16(servo, STS_REG_GOAL_SPEED), "clearing goal speed");
+    teardown_note(&first_err, STS_SetTorqueLimit(servo, STS_MAX_TORQUE), "restoring the torque limit");
+    teardown_note(&first_err, STS_SetTargetAcceleration(servo, ACCEL_DEFAULT), "restoring the acceleration");
+    teardown_note(&first_err, STS_SetTargetPosition(servo, TEARDOWN_TARGET_POS), "the homing move command");
 
     uint32_t start_time     = HAL_GetTick();
     uint8_t  target_reached = 0;
@@ -132,11 +143,14 @@ sts_result_t STS_Teardown(sts_servo_t *servo) {
 
     if (target_reached) {
         SEGGER_RTT_WriteString(0, "Teardown homing successful.\n");
-        return STS_OK;
+        return first_err;
     }
 
     SEGGER_RTT_printf(0, "CRITICAL: Teardown homing TIMEOUT or STUCK! (pos=%d, target=%d)\n",
                       (int)test_report.pos, TEARDOWN_TARGET_POS);
-    STS_SetTorqueEnable(servo, 0);
-    return STS_ERR_TIMEOUT;
+    sts_result_t off_res = STS_SetTorqueEnable(servo, 0);
+    if (off_res != STS_OK) {
+        SEGGER_RTT_printf(0, "CRITICAL: torque off failed (Err: %d). Servo may still be driving.\n", (int)off_res);
+    }
+    return (first_err != STS_OK) ? first_err : STS_ERR_TIMEOUT;
 }

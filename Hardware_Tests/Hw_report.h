@@ -8,10 +8,10 @@
 #include <stdint.h>
 #include "sts_protocol.h"
 
-#define HW_TESTS_PER_RUN       32U  /**< Numbered tests a complete run executes */
+#define HW_TESTS_PER_RUN       35U  /**< Numbered tests a complete run executes */
 #define HW_TEST_ID_SETUP       36U  /**< Failed-run ID of a failed setup */
 #define HW_TEST_ID_TEARDOWN    37U  /**< Failed-run ID of a failed teardown */
-#define HW_REPORT_MAX_TEST_ID  37U  /**< Highest test ID a failed run is attributed to */
+#define HW_REPORT_MAX_TEST_ID  44U  /**< Highest test ID a failed run is attributed to */
 
 typedef struct {
     uint8_t total_test_run;

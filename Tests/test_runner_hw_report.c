@@ -47,6 +47,7 @@ int main(void) {
     RUN_TEST(test_HwReport_Accumulate_Incomplete_Run_Is_Failed_And_Counted_Incomplete);
     RUN_TEST(test_HwReport_Accumulate_Setup_Failure_Has_Its_Own_Histogram_Entry);
     RUN_TEST(test_HwReport_Accumulate_Teardown_Failure_Has_Its_Own_Histogram_Entry);
+    RUN_TEST(test_HwReport_Histogram_Has_An_Entry_For_The_Highest_Id);
     RUN_TEST(test_HwReport_Accumulate_Sums_Across_Runs);
 
     printf("\n--- Pass Rate ---\n");

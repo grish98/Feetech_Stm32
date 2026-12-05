@@ -65,7 +65,12 @@ static sts_servo_t servo_1 = {0};
   servo_bus.max_read_retries = 2U;
   STS_Servo_Init(&servo_1, &servo_bus, found_id);
 
-  STS_SetTorqueEnable(&servo_1, 1);
+  /* The stress run never starts on a servo that did not acknowledge torque on. */
+  sts_result_t torque_res = STS_SetTorqueEnable(&servo_1, 1);
+  if (torque_res != STS_OK) {
+      SEGGER_RTT_printf(0, ">> Torque enable failed (err=%d). Stress run not started.\n", (int)torque_res);
+      while (1) { HAL_Delay(1000); }
+  }
   HAL_Delay(50);
 
   STS_RunStressTest(&servo_1, APP_STRESS_RUN_COUNT);

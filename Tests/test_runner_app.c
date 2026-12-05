@@ -13,6 +13,8 @@ int main(void) {
     RUN_TEST(test_App_Hardware_Status_Counts_As_Found);
     RUN_TEST(test_App_Halts_With_No_Reply_Message);
     RUN_TEST(test_App_Halts_With_No_Valid_Reply_Message);
+    RUN_TEST(test_App_Halts_When_Torque_Enable_Gets_No_Reply);
+    RUN_TEST(test_App_Halts_When_Torque_Enable_Reports_Fault);
 
     return UNITY_END();
 }
