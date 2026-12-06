@@ -183,6 +183,16 @@ ctest --test-dir build_native -C Debug --output-on-failure
 
 All 453 tests should pass across five suites: 40 in the protocol layer, 329 in the service suite (289 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, 23 for the hardware suite's run accounting, and 7 for the example application's start-up, built on the host with the HAL, RTT and port faked. A sixth CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
 
+### What CI checks
+
+A failure in any of these blocks the version tag and the documentation deployment.
+
+- **Warnings are errors.** Project sources build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on the host and in both firmware builds. Vendor and generated firmware code (HAL, CubeMX output, SEGGER RTT) keeps its own flags, and Unity is built with warnings off. `-DSTS_WARNINGS_AS_ERRORS=OFF` turns the errors back into warnings, for a compiler the project has not been built with.
+- **Static analysis.** Cppcheck runs over the library, the port, the example application, the hardware tests and the host tests.
+- **Test registration.** A script checks that every host test function is named in a runner, because a test left out of its runner never runs and never fails.
+- **Sanitizers.** The host tests run a second time under the address and undefined-behaviour sanitizers (`-DSTS_SANITIZE=ON`).
+- **Coverage floor.** Line coverage of the library sources by the host tests may not fall below 98% (`-DSTS_COVERAGE=ON`, measured with gcovr).
+
 ### Build the API documentation
 
 Requires [Doxygen](https://www.doxygen.nl/). CI publishes the same output to GitHub Pages on each push to `main`, once the host tests, static analysis and firmware builds pass.

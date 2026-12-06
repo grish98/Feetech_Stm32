@@ -74,6 +74,7 @@ sts_result_t mock_rx(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeo
 
     return STS_OK;
 }
+// cppcheck-suppress constParameterPointer ; signature fixed by the transmit hook type
 sts_result_t mock_tx_bare_metal(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
     if (bus == NULL || data == NULL) return STS_ERR_NULL_PTR;
 

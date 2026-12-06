@@ -236,7 +236,7 @@ void test_CreatePacket_EmptyParamsIgnorePointer(void) {
 void test_CreatePacket_BufferExactlyOneByteTooSmall(void) {
     // Total needed: STS_MIN_PACKET_SIZE + 5 = 11, buffer is 10
     uint8_t buffer[STS_MIN_PACKET_SIZE + 4U] = {0U};
-    uint8_t params[5]= {0U};
+    const uint8_t params[5]= {0U};
 
     sts_result_t result = sts_create_packet(
         TEST_ID_DEFAULT, STS_INST_WRITE, params, 5U, buffer, sizeof(buffer));
@@ -254,7 +254,7 @@ void test_CreatePacket_NullParamsWithNonZeroLength(void) {
 void test_CreatePacket_ParamLimitOverflow(void) {
     uint8_t buffer[300] =  {0U};
     // STS_MAX_PARAM_LEN + 1 overflows the protocol length byte
-    uint8_t params[STS_MAX_PARAM_LEN + 1U] = {0U};
+    const uint8_t params[STS_MAX_PARAM_LEN + 1U] = {0U};
 
     sts_result_t result = sts_create_packet(
         TEST_ID_DEFAULT, STS_INST_WRITE, params, (uint16_t)(STS_MAX_PARAM_LEN + 1U),
@@ -427,7 +427,7 @@ void test_ParseResponse_OverloadError(void) {
 
 void test_ParseResponse_HeaderError_FirstByte(void) {
     // First header byte corrupt (0x00 instead of 0xFF)
-    uint8_t rx[] = {0x00U, 0xFFU, TEST_ID_DEFAULT, TEST_MIN_RESP_LEN, 0x00U, TEST_MIN_RESP_CS};
+    const uint8_t rx[] = {0x00U, 0xFFU, TEST_ID_DEFAULT, TEST_MIN_RESP_LEN, 0x00U, TEST_MIN_RESP_CS};
     uint8_t out_data[10] = {0U};
     uint16_t out_len = 0xFFFFU; // Sentinel: zeroed on any failure after the NULL checks
 
@@ -439,7 +439,7 @@ void test_ParseResponse_HeaderError_FirstByte(void) {
 
 void test_ParseResponse_HeaderError_SecondByte(void) {
     // Second header byte corrupt (0x00 instead of 0xFF)
-    uint8_t rx[] = {0xFFU, 0x00U, TEST_ID_DEFAULT, TEST_MIN_RESP_LEN, 0x00U, TEST_MIN_RESP_CS};
+    const uint8_t rx[] = {0xFFU, 0x00U, TEST_ID_DEFAULT, TEST_MIN_RESP_LEN, 0x00U, TEST_MIN_RESP_CS};
     uint8_t out_data[10] = {0U};
     uint16_t out_len = 0xFFFFU; // Sentinel: zeroed on any failure after the NULL checks
 

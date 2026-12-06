@@ -11,31 +11,65 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
 jobs:
   build-and-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      COVERAGE_FLOOR_LINE: "98"
     steps:
     - uses: actions/checkout@v7
 
     - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential cppcheck
+        sudo apt-get install -y cmake build-essential cppcheck gcovr
 
+    # All project code. Vendor and generated code (Core, Drivers, Segger_RTT, Unity) is left out.
     - name: Static Analysis (Cppcheck)
       run: |
         cppcheck --enable=warning,style,performance,portability \
                  --inline-suppr --std=c11 --force \
-                 -I Lib/STS_Servo/Inc Lib/STS_Servo/Src/ --error-exitcode=1
+                 -I Lib/STS_Servo/Inc -I Lib/STS_Servo/Ports -I Hardware_Tests -I Tests \
+                 -i Tests/Unity \
+                 Lib/STS_Servo/Src Lib/STS_Servo/Ports App/Src Hardware_Tests Tests \
+                 --error-exitcode=1
+
+    - name: Every test function is registered with a runner
+      run: python3 tools/check_test_registration.py
 
     - name: Build and Test
       run: |
-        cmake -B build -DCMAKE_BUILD_TYPE=Debug
+        cmake -B build -DCMAKE_BUILD_TYPE=Debug -DSTS_COVERAGE=ON
+        cmake --build build
+        cd build && ctest --output-on-failure
+
+    # Line coverage of the library by the host tests may not fall below the floor.
+    - name: Coverage floor
+      run: |
+        gcovr --root . --filter 'Lib/STS_Servo/Src/' --fail-under-line "$COVERAGE_FLOOR_LINE" build
+
+  host-sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential
+
+    # Warnings gate in build-and-test. Sanitizer instrumentation adds a conversion warning of its own,
+    # so they do not fail this build.
+    - name: Build and Test with address and undefined-behaviour sanitizers
+      env:
+        ASAN_OPTIONS: detect_leaks=1
+        UBSAN_OPTIONS: print_stacktrace=1
+      run: |
+        cmake -B build -DCMAKE_BUILD_TYPE=Debug -DSTS_SANITIZE=ON -DSTS_WARNINGS_AS_ERRORS=OFF
         cmake --build build
         cd build && ctest --output-on-failure
 
@@ -93,8 +127,11 @@ jobs:
 
   deploy-docs:
     runs-on: ubuntu-24.04
-    needs: [build-and-test, build-firmware]
+    needs: [build-and-test, host-sanitizers, build-firmware]
     if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -124,7 +161,7 @@ jobs:
 
   tag-version:
     runs-on: ubuntu-24.04
-    needs: [build-and-test, build-firmware]
+    needs: [build-and-test, host-sanitizers, build-firmware]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write

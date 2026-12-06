@@ -87,6 +87,13 @@ set(TEST_APP_SOURCES
     App/Src/app_main.c
 )
 
+# Project sources are built with this warning set. Vendor and generated code keep the toolchain's flags.
+option(STS_WARNINGS_AS_ERRORS "Fail the build on a warning in project sources" ON)
+set(STS_STRICT_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+if(STS_WARNINGS_AS_ERRORS)
+    list(APPEND STS_STRICT_WARNINGS -Werror)
+endif()
+
 # Detect if we are using the ARM Toolchain or Native (Windows)
 if(CMAKE_C_COMPILER MATCHES "arm-none-eabi")
     set(IS_ARM_BUILD TRUE)
@@ -104,6 +111,17 @@ if(IS_ARM_BUILD)
 
     add_executable(${CMAKE_PROJECT_NAME} ${FIRMWARE_SOURCES} ${DRIVER_SOURCES})
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE STM32F103xB)
+
+    set_source_files_properties(
+        ${DRIVER_SOURCES}
+        Lib/STS_Servo/Src/sts_ring_buffer.c
+        Lib/STS_Servo/Ports/sts_ports_stm32.c
+        App/Src/app_main.c
+        Hardware_Tests/Hw_Tests.c
+        Hardware_Tests/Hw_utils.c
+        Hardware_Tests/Hw_report.c
+        PROPERTIES COMPILE_OPTIONS "${STS_STRICT_WARNINGS}"
+    )
 
     # Bench checks of the on-target suite's own run accounting. Both are off in normal builds.
     option(HW_FORCE_SETUP_FAILURE "On-target suite reports every setup as failed" OFF)
@@ -139,6 +157,9 @@ else()
     message("Configuring for Native (Windows/Host)")
 
     enable_testing()
+
+    option(STS_SANITIZE "Build the host tests with the address and undefined-behaviour sanitizers" OFF)
+    option(STS_COVERAGE "Build the host tests with coverage instrumentation" OFF)
 
     # ---  Protocol Test Executable ---
     add_executable(test_protocol ${TEST_PROTOCOL_SOURCES} ${DRIVER_SOURCES})
@@ -205,6 +226,22 @@ else()
     add_test(NAME AppTests COMMAND test_app)
     set_tests_properties(ScriptFailTests PROPERTIES PASS_REGULAR_EXPRESSION
         "test_Default_Handler_Fails_The_Test:FAIL[^\r\n]*transmit cap exceeded.*test_Null_Hook_Falls_Back_To_Default_Handler:FAIL[^\r\n]*transmit cap exceeded.*-[\r\n]+2 Tests 2 Failures 0 Ignored")
+
+    # Every test target gets the strict warning set; Unity is third-party and is built without warnings.
+    set(HOST_TEST_TARGETS test_protocol test_servo test_ring_buffer test_hw_report test_script_fail test_app)
+    set_source_files_properties(Tests/Unity/unity.c PROPERTIES COMPILE_OPTIONS "-w")
+    foreach(test_target ${HOST_TEST_TARGETS})
+        target_compile_options(${test_target} PRIVATE ${STS_STRICT_WARNINGS})
+        if(STS_SANITIZE)
+            target_compile_options(${test_target} PRIVATE
+                -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+            target_link_options(${test_target} PRIVATE -fsanitize=address,undefined)
+        endif()
+        if(STS_COVERAGE)
+            target_compile_options(${test_target} PRIVATE --coverage -O0)
+            target_link_options(${test_target} PRIVATE --coverage)
+        endif()
+    endforeach()
 
     # A hung test fails the run instead of stalling it; each suite takes well under a second.
     set_tests_properties(ProtocolTests ServoTests RingBufferTests HwReportTests ScriptFailTests AppTests

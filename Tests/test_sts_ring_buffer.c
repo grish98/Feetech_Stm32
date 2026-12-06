@@ -146,7 +146,7 @@ void test_Init_RejectsCapacityNotPowerOfTwo(void) {
 /* A rejected init on a ring in use changes nothing: a capacity written before
  * the check would let later reads run past the real storage. */
 void test_Init_FailedReinitLeavesRingUnchanged(void) {
-    static uint8_t other_storage[16];
+    static const uint8_t other_storage[16];
     start_at(37U);
     TEST_ASSERT_EQUAL(STS_RING_BUFFER_ERR_INVALID_ARG, sts_ring_buffer_init(&rb, other_storage, 6U));
     TEST_ASSERT_EQUAL(STS_RING_BUFFER_ERR_INVALID_ARG, sts_ring_buffer_init(&rb, other_storage, 0U));

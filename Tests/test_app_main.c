@@ -88,6 +88,7 @@ static sts_bus_t scripted(const sts_bus_t *bus) {
     return b;
 }
 
+// cppcheck-suppress constParameterPointer ; signature fixed by the port's prototype
 sts_result_t STM32_UART_Transmit(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
     if (tx_seen < APP_TX_RECORDS) {
         retries_at_tx[tx_seen] = bus->max_read_retries;
@@ -97,11 +98,13 @@ sts_result_t STM32_UART_Transmit(sts_bus_t *bus, const uint8_t *data, uint16_t l
     return mock_script_tx(&b, data, len);
 }
 
+// cppcheck-suppress constParameterPointer ; signature fixed by the port's prototype
 sts_result_t STM32_UART_Receive(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout) {
     sts_bus_t b = scripted(bus);
     return mock_script_rx(&b, data, len, timeout);
 }
 
+// cppcheck-suppress constParameterPointer ; signature fixed by the port's prototype
 sts_result_t STM32_UART_FlushRx(sts_bus_t *bus) {
     sts_bus_t b = scripted(bus);
     return mock_script_flush(&b);
