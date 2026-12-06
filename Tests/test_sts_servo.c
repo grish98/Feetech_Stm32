@@ -552,7 +552,7 @@ void test_STS_Write8_Success(void) {
 
 void test_STS_Read8_Success(void) {
     uint8_t actual_read_value = 0U;
-    uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_VAL_8BIT};
+    const uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_VAL_8BIT};
     
     simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, mock_payload, PAYLOAD_LEN_1_BYTE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN; 
@@ -574,7 +574,7 @@ void test_STS_Write16_Success(void) {
 
 void test_STS_Read16_Success(void) {
     uint16_t actual_read_value = 0U;
-    uint8_t mock_payload[PAYLOAD_LEN_2_BYTES] = {TEST_VAL_16BIT_LOW, TEST_VAL_16BIT_HIGH}; 
+    const uint8_t mock_payload[PAYLOAD_LEN_2_BYTES] = {TEST_VAL_16BIT_LOW, TEST_VAL_16BIT_HIGH}; 
     
     simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, mock_payload, PAYLOAD_LEN_2_BYTES, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN; 
@@ -649,7 +649,7 @@ void test_STS_Write16_Yields_ID_Mismatch(void) {
 
 void test_STS_Read16_Yields_Checksum_Error(void) {
     uint16_t val16;
-    uint8_t mock_payload[PAYLOAD_LEN_2_BYTES] = {TEST_VAL_16BIT_LOW, TEST_VAL_16BIT_HIGH};
+    const uint8_t mock_payload[PAYLOAD_LEN_2_BYTES] = {TEST_VAL_16BIT_LOW, TEST_VAL_16BIT_HIGH};
 
     simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, mock_payload, PAYLOAD_LEN_2_BYTES, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_buffer[IDX_CHECKSUM_16BIT_READ] ^= CORRUPT_CHECKSUM_MASK; 
@@ -692,7 +692,7 @@ void test_STS_ExecuteCommand_Null_Servo_Guard(void) {
 
 void test_STS_ExecuteCommand_Header_Corruption(void) {
     uint8_t val8;
-    uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {HW_STATUS_OK};
+    const uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {HW_STATUS_OK};
 
     simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, mock_payload, PAYLOAD_LEN_1_BYTE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_buffer[IDX_HEADER_START] = CORRUPT_HEADER_BYTE;
@@ -714,7 +714,7 @@ void test_STS_ExecuteCommand_Rejects_Uninitialised_Bus_Pointers(void) {
     TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, result);
 }
 void test_STS_ExecuteCommand_Length_Mismatch(void) {
-    uint8_t dummy_payload[STS_DATA_LEN_16BIT] = {0};
+    const uint8_t dummy_payload[STS_DATA_LEN_16BIT] = {0};
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, dummy_payload, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN;
 
@@ -752,7 +752,7 @@ void test_STS_Primitives_Read_Broadcast_Forbidden(void) {
 }
 
 void test_STS_ExecuteCommand_Null_RxOut_Discards_Payload(void) {
-    uint8_t mock_payload[1] = {0xAB};
+    const uint8_t mock_payload[1] = {0xAB};
     
     simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, mock_payload, 1U, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN;
@@ -1192,7 +1192,7 @@ void test_STS_SetTargetPosition_Broadcast_No_Wait(void) {
 void test_STS_GetPresentPosition_Success(void) {
     const uint16_t expected_pos = 1024U; 
   
-    uint8_t pos_data[STS_DATA_LEN_16BIT] = { 
+    const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 
         (uint8_t)(expected_pos & 0xFFU), 
         (uint8_t)((expected_pos >> 8U) & 0xFFU) 
     };
@@ -1211,7 +1211,7 @@ void test_STS_GetPresentPosition_Endianness(void) {
     const uint16_t endian_test_val = 511U; // 0x01FF in Hex 
     
     // map Low Byte (0xFF) then High Byte (0x01) 
-    uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0xFFU, 0x01U };
+    const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0xFFU, 0x01U };
     
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, pos_data, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN;
@@ -1225,7 +1225,7 @@ void test_STS_GetPresentPosition_Endianness(void) {
 }
 
 void test_STS_GetPresentPosition_Fragmented_Packet(void) {
-    uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
+    const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, pos_data, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = STS_PKT_FIXED_TOTAL - 1U; // ! less than the full packet length to trigger timeout in Stage 1
 
@@ -1237,7 +1237,7 @@ void test_STS_GetPresentPosition_Fragmented_Packet(void) {
 }
 
 void test_STS_GetPresentPosition_Bad_Checksum(void) {
-    uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U }; 
+    const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U }; 
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, pos_data, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     
    //Intentionally flip the bits of the final Checksum byte 
@@ -1252,7 +1252,7 @@ void test_STS_GetPresentPosition_Bad_Checksum(void) {
 }
 
 void test_STS_GetPresentPosition_Zero_Length_Fault(void) {
-    uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
+    const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, pos_data, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN;
     dummy_uart_port.rx_buffer[STS_IDX_LENGTH] = 0x00U; 
@@ -1264,7 +1264,7 @@ void test_STS_GetPresentPosition_Zero_Length_Fault(void) {
 }
 
 void test_STS_GetPresentPosition_Buffer_Overflow_Guard(void) {
-uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
+const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, pos_data, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN;
     dummy_uart_port.rx_buffer[STS_IDX_LENGTH] = 0xFEU; // Set length to exceed STS_MAX_RX_BUFFER
@@ -1279,7 +1279,7 @@ uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
 
 void test_STS_GetPresentPosition_Wrong_ID_Response(void) {
     const uint8_t wrong_id = TEST_ALT_ID; 
-    uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
+    const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
     
     simulate_servo_response(wrong_id, STS_STATUS_OK, pos_data, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN;
@@ -1363,7 +1363,7 @@ void test_STS_GetPresentPosition_Broadcast_Forbidden(void) {
 
 void test_STS_GetPresentPosition_Payload_Length_Mismatch(void) {
     const uint8_t short_payload_len = STS_DATA_LEN_8BIT; 
-    uint8_t pos_data[1] = { 0xFFU }; 
+    const uint8_t pos_data[1] = { 0xFFU }; 
     
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, pos_data, short_payload_len, dummy_uart_port.rx_buffer);
     
@@ -1376,7 +1376,7 @@ void test_STS_GetPresentPosition_Payload_Length_Mismatch(void) {
 }
 
 void test_STS_GetPresentPosition_Stage2_Timeout(void) {
-uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
+const uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, pos_data, STS_DATA_LEN_16BIT, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = STS_PKT_FIXED_TOTAL; 
 
@@ -1391,7 +1391,7 @@ uint8_t pos_data[STS_DATA_LEN_16BIT] = { 0x00U, 0x08U };
  *  Speed & Acceleratiion COMMANDS
  * ========================================================================== */
 void test_STS_Speed_Accel_Null_Guards(void) {
-    uint16_t speed = 0U;
+    int16_t speed = 0;
     const uint16_t dummy_speed = 1000U;
     const uint8_t dummy_accel = 50U;
 
@@ -1844,7 +1844,7 @@ void test_STS_GetPresentLoad_Success(void) {
 
 void test_STS_GetPresentVoltage_Success(void) {
     uint8_t voltage_out = 0;
-    uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_VOLTAGE_VAL}; 
+    const uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_VOLTAGE_VAL}; 
     
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, mock_payload, PAYLOAD_LEN_1_BYTE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN;
@@ -1855,7 +1855,7 @@ void test_STS_GetPresentVoltage_Success(void) {
 
 void test_STS_GetPresentTemperature_Success(void) {
     uint8_t temp_out = 0;
-    uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_TEMP_VAL}; 
+    const uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_TEMP_VAL}; 
     
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, mock_payload, PAYLOAD_LEN_1_BYTE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN;
@@ -1866,7 +1866,7 @@ void test_STS_GetPresentTemperature_Success(void) {
 
 void test_STS_GetMovingStatus_Success(void) {
     uint8_t status_out = TEST_SENTINEL_MAX_U8;
-    uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_STATUS_STOPPED}; 
+    const uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_STATUS_STOPPED}; 
     
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, mock_payload, PAYLOAD_LEN_1_BYTE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN;
@@ -1877,7 +1877,7 @@ void test_STS_GetMovingStatus_Success(void) {
 
 void test_STS_Telemetry_Bubbles_Hardware_Error(void) {
     uint8_t temp_out = 0;
-    uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_TEMP_OVERHEAT_VAL}; 
+    const uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_TEMP_OVERHEAT_VAL}; 
     
     simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, mock_payload, PAYLOAD_LEN_1_BYTE, dummy_uart_port.rx_buffer);
     dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN;

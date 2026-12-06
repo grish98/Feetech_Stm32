@@ -63,6 +63,7 @@ void STM32_UART_IdleCallback(void) {
     s_rx_done = 1U;
 }
 
+// cppcheck-suppress constParameterPointer ; signature fixed by the HAL
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
     if (huart->Instance == USART2) {
         s_tx_done = 1U;

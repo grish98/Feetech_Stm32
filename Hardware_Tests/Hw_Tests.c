@@ -14,7 +14,6 @@
 
 #define VOLT_MIN               90U
 #define VOLT_MAX               130U
-#define TEMP_MIN               0U
 #define TEMP_MAX               80U
 
 #define TEST_TORQUE_LIMIT      800U
@@ -72,7 +71,7 @@ static sts_result_t Test_Sensors(sts_servo_t *servo) {
     SEGGER_RTT_printf(0, ">> Telemetry - Voltage: %d (0.1V), Temp: %d C\n", test_report.volt, test_report.temp);
 
     TEST_ASSERT(test_report.volt >= VOLT_MIN && test_report.volt <= VOLT_MAX, 5, STS_ERR_HARDWARE, "Voltage out of safe operating range");
-    TEST_ASSERT(test_report.temp >= TEMP_MIN && test_report.temp <= TEMP_MAX, 6, STS_ERR_HARDWARE, "Temperature out of safe operating range");
+    TEST_ASSERT(test_report.temp <= TEMP_MAX, 6, STS_ERR_HARDWARE, "Temperature out of safe operating range");
 
     return STS_OK;
 }
@@ -603,8 +602,10 @@ uint8_t STS_RunIntegrationTests(sts_servo_t *servo) {
 
     phase_res = STS_Setup(servo);
 #ifdef HW_FORCE_SETUP_FAILURE
+    // cppcheck-suppress redundantAssignment ; the forced-failure build overrides the result on purpose
     phase_res = STS_ERR_TIMEOUT; /* bench check of the run accounting: report the setup as failed */
 #endif
+    // cppcheck-suppress knownConditionTrueFalse ; true only in the forced-failure build
     if (phase_res != STS_OK) {
         HwReport_Fail(&test_report, HW_TEST_ID_SETUP, phase_res);
         SEGGER_RTT_WriteString(0, "CRITICAL: Setup homing failed. Aborting further tests.\n");
@@ -639,8 +640,10 @@ uint8_t STS_RunIntegrationTests(sts_servo_t *servo) {
 test_end:
     phase_res = STS_Teardown(servo);
 #ifdef HW_FORCE_TEARDOWN_FAILURE
+    // cppcheck-suppress redundantAssignment ; the forced-failure build overrides the result on purpose
     phase_res = STS_ERR_TIMEOUT; /* bench check of the run accounting: report the teardown as failed */
 #endif
+    // cppcheck-suppress knownConditionTrueFalse ; true only in the forced-failure build
     if (phase_res != STS_OK) {
         HwReport_TeardownFail(&test_report, phase_res);
         SEGGER_RTT_WriteString(0, "\n>> NOTE: Hardware left in an UNSAFE state.\n");

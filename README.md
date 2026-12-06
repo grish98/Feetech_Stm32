@@ -183,6 +183,33 @@ ctest --test-dir build_native -C Debug --output-on-failure
 
 All 453 tests should pass across five suites: 40 in the protocol layer, 329 in the service suite (289 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, 23 for the hardware suite's run accounting, and 7 for the example application's start-up, built on the host with the HAL, RTT and port faked. A sixth CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
 
+### What CI checks
+
+A failure in any of these blocks the version tag and the documentation deployment.
+
+- **Warnings are errors.** Project sources build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on the host and in both firmware builds. Vendor and generated firmware code (HAL, CubeMX output, SEGGER RTT) keeps its own flags, and Unity is built with warnings off. `-DSTS_WARNINGS_AS_ERRORS=OFF` turns the errors back into warnings, for a compiler the project has not been built with.
+- **Static analysis.** Cppcheck runs over the library, the port, the example application, the hardware tests and the host tests.
+- **Test registration.** A script checks that every host test function is named in a runner, because a test left out of its runner never runs and never fails.
+- **Sanitizers.** The host tests run a second time under the address and undefined-behaviour sanitizers (`-DSTS_SANITIZE=ON`).
+- **Coverage floor.** Line coverage of the library sources by the host tests may not fall below 98% (`-DSTS_COVERAGE=ON`, measured with gcovr).
+
+### Run the CI jobs locally
+
+`tools/ci-local/` holds a [Docker](https://www.docker.com/) image that runs the workflow's build and test jobs before a push. It carries the packages those jobs install and the same pinned Arm toolchain.
+
+```bash
+docker build -t feetech-ci-local tools/ci-local
+docker run --rm -v "$PWD:/repo:ro" feetech-ci-local
+```
+
+The run clones the repository at `HEAD`, applies the working tree's uncommitted changes, and executes the `run:` steps of `.github/workflows/ci.yml` from that tree. It exits non-zero if a job fails. Untracked files are left out, as they would be from a commit, and the run lists the untracked paths. Job names after the image name select jobs; with none, every job without an `if:` condition runs. Add `-v <folder>:/out` to keep each step's log.
+
+Steps that only prepare GitHub's runner are not executed: actions, steps with an `if:` condition, steps that run `apt-get`, and steps that use `RUNNER_TEMP` or `GITHUB_PATH` (the toolchain installation). The run instead checks that the image holds every package those steps install and was built with the workflow's toolchain checksum, and fails the job otherwise. GitHub's runner is a different image with other software on it, so a local pass does not replace the CI run.
+
+With no job names, the run ends with one job CI does not have, `local-python-checks`, which can also be selected by name: [Ruff](https://docs.astral.sh/ruff/) and [Pyright](https://microsoft.github.io/pyright/) in standard mode over the Python under `tools/`, with their settings in `pyproject.toml`. Pyright reports no error when it finds no files, so the job also fails unless Pyright analysed every Python file in the tree.
+
+On Windows, mount `"${PWD}:/repo:ro"` in PowerShell. In Git Bash, mount `"$(pwd -W):/repo:ro"` and prefix the command with `MSYS_NO_PATHCONV=1`.
+
 ### Build the API documentation
 
 Requires [Doxygen](https://www.doxygen.nl/). CI publishes the same output to GitHub Pages on each push to `main`, once the host tests, static analysis and firmware builds pass.
