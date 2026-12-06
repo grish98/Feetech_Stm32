@@ -87,3 +87,81 @@ A zero-initialised view used before init reports `ERR_NULL_PTR`. An
 uninitialised local view contains indeterminate values and cannot be
 validated safely. The module also cannot detect storage smaller than the
 capacity supplied by the caller or an overlapping read destination.
+
+## Sampling a circular DMA
+
+`sts_dma_sampler.h` supplies the producer position when the producer is a
+circular receive DMA. The port gives it four accessors (transfer-complete
+pending, half-transfer pending, remaining count, stopped) and calls its two
+event functions from the DMA interrupt. The module counts completed laps and
+reports
+
+    position = (laps counted + 1 if transfer-complete is pending) * capacity
+               + (capacity - remaining count)
+
+modulo 2^32. It does not include the ring header: a port wraps
+`sts_dma_sampler_sample` in its ring sampler function and maps every result
+other than `OK` to a failed sample. The STM32 port does not use the ring or
+this module yet.
+
+### Why the reads are ordered
+
+One attempt reads the lap count, the transfer-complete flag, the remaining
+count, the half-transfer flag, the transfer-complete flag again, the lap count
+again, whether the producer has stopped, and last the latch described below.
+
+| During the reads | What the attempt sees | Outcome |
+| --- | --- | --- |
+| A lap ends between the first flag read and the count read | The flag differs between its two reads | Retry. The first flag read and the reloaded count alone would give a position one lap too low. |
+| The interrupt counts a lap | The lap count differs between its two reads | Retry. |
+| The count is read as 0 | 0 | Retry. |
+| A second lap ends while the first is still pending | Half-transfer pending as well, because the second lap passed its half before its end | `ERR_UNCERTAIN`. This is why the half-transfer flag is read after the count. |
+| The producer stops | Stopped | `ERR_STOPPED`. It is read after the flags and counts, so a stop at any point while they are read overrides them. |
+| The interrupt runs late and sets the latch | The latch, read after everything else | `ERR_UNCERTAIN` in that same attempt. Read any earlier, a latch set during the attempt would be missed in that attempt. Read before the first lap count, a lost lap would be accepted. |
+
+A sample makes at most `STS_DMA_SAMPLER_MAX_ATTEMPTS` attempts and then reports
+the last attempt's reason: `ERR_IN_FLIGHT` for a count of 0, `ERR_UNSTABLE` for
+readings that changed.
+
+### The latch
+
+A sample cannot see a lap that was lost before it started: once the interrupt
+has run, both flags are clear and the lap count is simply one short. The event
+functions catch it. A half-transfer event that finds transfer-complete
+pending, or a transfer-complete event that finds half-transfer pending, means
+the interrupt was held off for at least half a lap. Either sets a latch.
+While it is set a sample reports `ERR_UNCERTAIN`, or `ERR_STOPPED` if the
+producer has also stopped. `sts_dma_sampler_reset` and `sts_dma_sampler_init`
+clear it. The latch is conservative: it is also set when the delay lost
+nothing.
+
+### What the port must do
+
+| Result | Port action |
+| --- | --- |
+| `OK` | Use the position. |
+| `ERR_UNSTABLE` | Sample again later. |
+| `ERR_IN_FLIGHT` | Sample again later. A circular DMA reloads its count automatically, so a count that stays at 0 points at the DMA configuration. |
+| `ERR_UNCERTAIN`, `ERR_STOPPED` | Abandon the transaction, stop the producer, reset the sampler, start the producer again and discard the ring to the new session's position. |
+| `ERR_NULL_PTR` | Fix the call: a required pointer is NULL, or the sampler was never initialised. |
+| `ERR_INVALID` | Fix the capacity: it is not a power of two from 2 to 32768, or the count exceeded it. |
+
+- Call the event functions only from the DMA interrupt, after the handler has
+  cleared the flag of that event.
+- Call sample from one consumer context that cannot preempt the DMA
+  interrupt. A sample taken between the handler clearing a flag and its event
+  function would not see that lap.
+- Call reset from that same context, and only while the DMA interrupt cannot
+  run. A reset during a sample, from an error callback for example, lets the
+  sample return a position of the old session.
+- Report as stopped every state in which the DMA no longer fills the buffer.
+- Serve the DMA interrupt within half a lap. A longer delay is reported as
+  uncertainty, not as a wrong position.
+
+The lap count and the latch are written in the interrupt and read by the
+consumer, so both are `volatile`. The consumer never writes them outside reset,
+and a single aligned 32-bit read is atomic on the Cortex-M targets. A port to a
+core where it is not must make that read atomic.
+
+As with the ring view, only a zero-initialised sampler can be recognised as
+not initialised; an uninitialised local one holds indeterminate values.

@@ -30,6 +30,7 @@ set(DRIVER_SOURCES
 # Firmware only
 set(FIRMWARE_SOURCES
     Lib/STS_Servo/Src/sts_ring_buffer.c
+    Lib/STS_Servo/Src/sts_dma_sampler.c
     Core/Src/main.c
     Core/Src/stm32f1xx_it.c
     Lib/STS_Servo/Ports/sts_ports_stm32.c
@@ -62,6 +63,14 @@ set(TEST_RING_BUFFER_SOURCES
     Tests/test_sts_ring_buffer.c
     Tests/Unity/unity.c
     Lib/STS_Servo/Src/sts_ring_buffer.c
+)
+
+# So does the circular DMA sampler
+set(TEST_DMA_SAMPLER_SOURCES
+    Tests/test_runner_dma_sampler.c
+    Tests/test_sts_dma_sampler.c
+    Tests/Unity/unity.c
+    Lib/STS_Servo/Src/sts_dma_sampler.c
 )
 
 set(TEST_SCRIPT_FAIL_SOURCES
@@ -115,6 +124,7 @@ if(IS_ARM_BUILD)
     set_source_files_properties(
         ${DRIVER_SOURCES}
         Lib/STS_Servo/Src/sts_ring_buffer.c
+        Lib/STS_Servo/Src/sts_dma_sampler.c
         Lib/STS_Servo/Ports/sts_ports_stm32.c
         App/Src/app_main.c
         Hardware_Tests/Hw_Tests.c
@@ -193,6 +203,15 @@ else()
     )
     add_test(NAME RingBufferTests COMMAND test_ring_buffer)
 
+    # ---  Circular DMA Sampler Test Executable ---
+    add_executable(test_dma_sampler ${TEST_DMA_SAMPLER_SOURCES})
+    target_include_directories(test_dma_sampler PRIVATE
+        Lib/STS_Servo/Inc
+        Tests
+        Tests/Unity
+    )
+    add_test(NAME DmaSamplerTests COMMAND test_dma_sampler)
+
     # ---  Hardware Suite Run Accounting Test Executable ---
     add_executable(test_hw_report ${TEST_HW_REPORT_SOURCES})
     target_include_directories(test_hw_report PRIVATE
@@ -228,7 +247,8 @@ else()
         "test_Default_Handler_Fails_The_Test:FAIL[^\r\n]*transmit cap exceeded.*test_Null_Hook_Falls_Back_To_Default_Handler:FAIL[^\r\n]*transmit cap exceeded.*-[\r\n]+2 Tests 2 Failures 0 Ignored")
 
     # Every test target gets the strict warning set; Unity is third-party and is built without warnings.
-    set(HOST_TEST_TARGETS test_protocol test_servo test_ring_buffer test_hw_report test_script_fail test_app)
+    set(HOST_TEST_TARGETS test_protocol test_servo test_ring_buffer test_dma_sampler test_hw_report test_script_fail
+                          test_app)
     set_source_files_properties(Tests/Unity/unity.c PROPERTIES COMPILE_OPTIONS "-w")
     foreach(test_target ${HOST_TEST_TARGETS})
         target_compile_options(${test_target} PRIVATE ${STS_STRICT_WARNINGS})
@@ -244,7 +264,8 @@ else()
     endforeach()
 
     # A hung test fails the run instead of stalling it; each suite takes well under a second.
-    set_tests_properties(ProtocolTests ServoTests RingBufferTests HwReportTests ScriptFailTests AppTests
+    set_tests_properties(ProtocolTests ServoTests RingBufferTests DmaSamplerTests HwReportTests ScriptFailTests
+                         AppTests
                          PROPERTIES TIMEOUT 10)
 
     # --- Doxygen Section ---
