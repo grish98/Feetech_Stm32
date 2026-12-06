@@ -1,0 +1,21 @@
+# Settings for the checks on the Python under tools/. The repository is not a Python package.
+
+[tool.pyright]
+typeCheckingMode = "standard"
+pythonVersion = "3.12"
+include = ["tools"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# Named so that they stay on whatever Ruff's default set becomes: no bare or blind except,
+# no try-except-pass, at most 4 positional parameters.
+extend-select = ["E722", "BLE001", "S110", "PLR0917"]
+
+[tool.ruff.lint.flake8-bandit]
+# Without this, try-except-pass is reported only under a bare or blind except.
+check-typed-exception = true
+
+[tool.ruff.lint.pylint]
+max-positional-args = 4

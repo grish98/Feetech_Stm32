@@ -193,6 +193,23 @@ A failure in any of these blocks the version tag and the documentation deploymen
 - **Sanitizers.** The host tests run a second time under the address and undefined-behaviour sanitizers (`-DSTS_SANITIZE=ON`).
 - **Coverage floor.** Line coverage of the library sources by the host tests may not fall below 98% (`-DSTS_COVERAGE=ON`, measured with gcovr).
 
+### Run the CI jobs locally
+
+`tools/ci-local/` holds a [Docker](https://www.docker.com/) image that runs the workflow's build and test jobs before a push. It carries the packages those jobs install and the same pinned Arm toolchain.
+
+```bash
+docker build -t feetech-ci-local tools/ci-local
+docker run --rm -v "$PWD:/repo:ro" feetech-ci-local
+```
+
+The run clones the repository at `HEAD`, applies the working tree's uncommitted changes, and executes the `run:` steps of `.github/workflows/ci.yml` from that tree. It exits non-zero if a job fails. Untracked files are left out, as they would be from a commit, and the run lists the untracked paths. Job names after the image name select jobs; with none, every job without an `if:` condition runs. Add `-v <folder>:/out` to keep each step's log.
+
+Steps that only prepare GitHub's runner are not executed: actions, steps with an `if:` condition, steps that run `apt-get`, and steps that use `RUNNER_TEMP` or `GITHUB_PATH` (the toolchain installation). The run instead checks that the image holds every package those steps install and was built with the workflow's toolchain checksum, and fails the job otherwise. GitHub's runner is a different image with other software on it, so a local pass does not replace the CI run.
+
+With no job names, the run ends with one job CI does not have, `local-python-checks`, which can also be selected by name: [Ruff](https://docs.astral.sh/ruff/) and [Pyright](https://microsoft.github.io/pyright/) in standard mode over the Python under `tools/`, with their settings in `pyproject.toml`. Pyright reports no error when it finds no files, so the job also fails unless Pyright analysed every Python file in the tree.
+
+On Windows, mount `"${PWD}:/repo:ro"` in PowerShell. In Git Bash, mount `"$(pwd -W):/repo:ro"` and prefix the command with `MSYS_NO_PATHCONV=1`.
+
 ### Build the API documentation
 
 Requires [Doxygen](https://www.doxygen.nl/). CI publishes the same output to GitHub Pages on each push to `main`, once the host tests, static analysis and firmware builds pass.
