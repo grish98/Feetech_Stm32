@@ -1,6 +1,6 @@
 # Feetech STS Servo Driver (STM32)
 
-A portable, dependency-free C11 core for **Feetech STS series smart servos** over half-duplex UART. The project includes an STM32F103 hardware port using DMA-driven half-duplex UART with IDLE-line reception. The core is covered by 383 host unit tests in CI, which also builds the STM32 firmware. The current AF open-drain port has completed 304,227 live transactions with zero retries or hard communication failures on the tested single-servo bench, separately from 390,385 historical transactions.
+A portable, dependency-free C11 core for **Feetech STS series smart servos** over half-duplex UART. The project includes an STM32F103 hardware port using DMA-driven half-duplex UART with IDLE-line reception. The project has 498 host unit tests in CI, which also builds the STM32 firmware. The current AF open-drain port has completed 304,227 live transactions with zero retries or hard communication failures on the tested single-servo bench, separately from 390,385 historical transactions.
 
 [![CI - Feetech Driver](https://github.com/grish98/Feetech_Stm32/actions/workflows/ci.yml/badge.svg)](https://github.com/grish98/Feetech_Stm32/actions/workflows/ci.yml)
 [![Latest version](https://img.shields.io/github/v/tag/grish98/Feetech_Stm32?sort=semver)](https://github.com/grish98/Feetech_Stm32/tags)
@@ -11,7 +11,7 @@ A portable, dependency-free C11 core for **Feetech STS series smart servos** ove
 
 ## Status
 
-- **Protocol and service core**: implemented and covered by **329 passing host unit tests** using Unity and CTest, gated in CI alongside a Cppcheck static-analysis pass. CI also builds the STM32 firmware in Debug and Release.
+- **Protocol and service core**: implemented and covered by **332 passing host unit tests** using Unity and CTest, gated in CI alongside a Cppcheck static-analysis pass. CI also builds the STM32 firmware in Debug and Release.
 - **STM32F103 port**: validated across four historical on-target campaigns totalling **390,385 transactions with zero retries and zero hard failures**. Full per-campaign figures and methodology are in [docs/hardware-validation.md](docs/hardware-validation.md).
 - **Port simplification**: PA2 now stays in AF open-drain mode, removing per-packet GPIO switching and the unused scope marker.
 - **Latest bench report**: two complete AF_OD campaigns passed **400 runs and 12,800 individual tests**, recording **304,227 transactions with zero retries or hard communication failures**. The tested configuration uses **1.5 kOhm from PA2/DATA to 3.3 V at 1 Mbaud, 8N1**; removing the resistor caused communication failure. Direction-separated captures measured approximately **195 ns command rise time** and **5 ns reply rise time**. See [hardware validation](docs/hardware-validation.md#current-af-open-drain-port).
@@ -30,7 +30,7 @@ An intermittent test failure was traced to state persisting between test runs ra
 - **Granular error reporting**: separate result codes distinguish validation, protocol, transport, timeout, and device faults
 - **Portable**: written in C11 with fixed-width types; no platform-specific dependencies in the core
 - **Broad command coverage**: position, speed, acceleration, PWM, step, torque, telemetry, EEPROM, and ID control, with verified variants for torque enable, operating mode, torque limit, and ID changes
-- **495 host unit tests** (Unity/CTest), 40 of them self-tests of the scripted test transport, 7 of the example application's start-up and 23 of the hardware suite's run accounting, plus an on-target hardware integration and stress suite
+- **498 host unit tests** (Unity/CTest), 40 of them self-tests of the scripted test transport, 7 of the example application's start-up and 23 of the hardware suite's run accounting, plus an on-target hardware integration and stress suite
 
 ---
 
@@ -42,7 +42,7 @@ Three layers, each independently testable:
 
 **Service layer** (`sts_servo`, `sts_servo_cmd`): HAL-agnostic servo management built on the protocol layer. Handles bus wiring, servo handles, and all transactions through one command engine: writes make a single attempt (`sts_execute_command`), and reads and ping retry up to `max_read_retries` times (`sts_execute_read`). Both update the transaction and failure counters; only the read path counts retries and retry saves. Platform UART is injected as function pointers via `sts_bus_t`, so the core has no MCU dependency. The command set (`sts_servo_cmd`) provides motion control, telemetry reads, and configuration built on the register-access primitives.
 
-**Port layer** (`Ports/sts_ports_stm32.c`): the STM32F103 implementation of the injected transmit, receive, and flush contract: DMA transfers with IDLE-line variable-length reception, direct-wired half-duplex turnaround, and bounded error recovery. Implementing the transport callbacks ports the core to another MCU, with this file as a worked reference; see the [porting guide](docs/porting.md).
+**Port layer** (`Ports/sts_ports_stm32.c`): the STM32F103 transmit, receive, and flush callbacks: DMA transfers with IDLE-line variable-length reception, direct-wired half-duplex turnaround, and bounded error recovery. Its receive callback does not yet meet the transport contract; the porting guide names this as a [known exception](docs/porting.md#receive-length-and-timeout-behaviour). Implementing the transport callbacks ports the core to another MCU, with this file as a worked reference; see the [porting guide](docs/porting.md).
 
 ---
 
@@ -92,7 +92,7 @@ For receive ring buffer setup, recovery and implementation rationale, see
 
 ## Usage Example
 
-The example below shows the injection contract with a minimal blocking transport. The production STM32 port in `Ports/sts_ports_stm32.c` implements the same contract over DMA with IDLE-line half-duplex reception. Full API documentation is published at **[grish98.github.io/Feetech_Stm32](https://grish98.github.io/Feetech_Stm32/)**.
+The example below shows the injection contract with a minimal blocking transport. The production STM32 port in `Ports/sts_ports_stm32.c` supplies the same callbacks over DMA with IDLE-line half-duplex reception; its receive callback does not yet meet the contract (a [known exception](docs/porting.md#receive-length-and-timeout-behaviour)). Full API documentation is published at **[grish98.github.io/Feetech_Stm32](https://grish98.github.io/Feetech_Stm32/)**.
 
 ```c
 #include "sts_servo.h"
@@ -101,8 +101,11 @@ The example below shows the injection contract with a minimal blocking transport
 /* 1. Implement your platform transport functions */
 sts_result_t my_uart_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
     UART_HandleTypeDef *huart = (UART_HandleTypeDef *)bus->port_handle;
-    return (HAL_UART_Transmit(huart, data, len, 10) == HAL_OK)
-           ? STS_OK : STS_ERR_TX_FAIL;
+    __HAL_UART_CLEAR_OREFLAG(huart);   /* drop a byte left over from a late reply (STM32F1/F4 HAL) */
+    (void)HAL_HalfDuplex_EnableTransmitter(huart);   /* single wire: receiver off while sending, so no echo */
+    HAL_StatusTypeDef tx = HAL_UART_Transmit(huart, data, len, 10);   /* returns after the last stop bit */
+    (void)HAL_HalfDuplex_EnableReceiver(huart);
+    return (tx == HAL_OK) ? STS_OK : STS_ERR_TX_FAIL;
 }
 
 /* Distinguish a silent bus from a transport fault; reads retry both, but only
@@ -181,7 +184,7 @@ cmake --build build_native --config Debug
 ctest --test-dir build_native -C Debug --output-on-failure
 ```
 
-All 495 tests should pass across six suites: 40 in the protocol layer, 329 in the service suite (289 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, 42 in the circular DMA sampler, 23 for the hardware suite's run accounting, and 7 for the example application's start-up, built on the host with the HAL, RTT and port faked. A seventh CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
+All 498 tests should pass across six suites: 40 in the protocol layer, 332 in the service suite (292 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, 42 in the circular DMA sampler, 23 for the hardware suite's run accounting, and 7 for the example application's start-up, built on the host with the HAL, RTT and port faked. A seventh CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
 
 ### What CI checks
 
@@ -258,7 +261,7 @@ Responses are variable length, which is why the STM32 port frames them with UART
 
 ## Compatibility
 
-The core (protocol and service layers) has no platform-specific dependencies and builds on any target with a C11 toolchain. Fixed-width integer types are used throughout for cross-architecture correctness. Porting to another MCU means supplying three transport callbacks, `transmit`, `receive`, and the optional `flush_rx`; no other platform code is required to drive servos. The [porting guide](docs/porting.md) documents the full contract, and the STM32F103 port in `Lib/STS_Servo/Ports/` is a worked reference implementation.
+The core (protocol and service layers) has no platform-specific dependencies and builds on any target with a C11 toolchain. Fixed-width integer types are used throughout for cross-architecture correctness. Porting to another MCU means supplying three transport callbacks, `transmit`, `receive`, and the optional `flush_rx`; no other platform code is required to drive servos. The [porting guide](docs/porting.md) documents the full contract, and the STM32F103 port in `Lib/STS_Servo/Ports/` is a worked reference implementation, except that its receive callback does not yet meet the contract (a [known exception](docs/porting.md#receive-length-and-timeout-behaviour)).
 
 ---
 

@@ -873,6 +873,49 @@ void test_STS_ExecuteCommand_Broadcast_Forces_Early_Exit(void) {
 void test_STS_ExecuteCommand_Null_Cmd_Guard(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, sts_execute_command(&test_servo, NULL));
 }
+
+/* A whole-reply transport like the STM32 DMA port: the reply lands in rx_buf while transmit runs,
+ * and receive reports success without copying anything. */
+static const uint8_t *early_reply;
+static uint16_t early_reply_len;
+
+static sts_result_t early_reply_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
+    (void)data;
+    (void)len;
+    (void)memcpy(bus->rx_buf, early_reply, early_reply_len);
+    return STS_OK;
+}
+
+// cppcheck-suppress constParameterPointer ; signature fixed by the receive hook type
+static sts_result_t early_reply_rx(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout_ms) {
+    (void)bus;
+    (void)data;
+    (void)len;
+    (void)timeout_ms;
+    return STS_OK;
+}
+
+void test_STS_Read_Reply_Written_During_Transmit_Survives(void) {
+    const uint8_t payload[PAYLOAD_LEN_2_BYTES] = {TEST_VAL_16BIT_LOW, TEST_VAL_16BIT_HIGH};
+    uint8_t reply[EXPECTED_READ16_ACK_LEN];
+    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, payload, PAYLOAD_LEN_2_BYTES, reply);
+    early_reply = reply;
+    early_reply_len = (uint16_t)sizeof(reply);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, early_reply_tx, early_reply_rx);
+
+    uint16_t value = 0U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Read16(&test_servo, STS_REG_PRESENT_POSITION, &value));
+    TEST_ASSERT_EQUAL_HEX16(TEST_VAL_16BIT, value);
+}
+
+void test_STS_ExecuteCommand_Broadcast_Clears_Rx_Buffer(void) {
+    test_servo.id = STS_ID_BROADCAST_SYNC;
+    POISON_BUFFER(test_bus.rx_buf, sizeof(test_bus.rx_buf), TEST_DUMMY_BYTE_EE);
+
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write8(&test_servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_ENABLE));
+    TEST_ASSERT_BUFFER_UNCHANGED(test_bus.rx_buf, sizeof(test_bus.rx_buf), 0x00U);
+}
+
 /* ==========================================================================
  * TESTS: STS Ping 
  * ========================================================================== */
@@ -3805,6 +3848,29 @@ void test_STS_Read_Short_Reply_Not_Completed_By_Stale_Buffer(void) {
     short_rx_cut = STS_DATA_LEN_16BIT;   /* stage 2 wants 4 bytes, gets 2 */
     sts_result_t res = rt_read(&pos);
     short_rx_cut = 0U;
+    TEST_ASSERT_NOT_EQUAL_INT(STS_OK, res);
+    TEST_ASSERT_EQUAL_HEX16(LEN_POSITION_SENTINEL, pos);
+}
+
+/* Cuts stage 2 short on the second attempt only. */
+static sts_result_t short_ok_rx_second_attempt(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout_ms) {
+    short_rx_cut = (script.tx_count == 2U) ? STS_DATA_LEN_16BIT : 0U;
+    return short_ok_rx(bus, data, len, timeout_ms);
+}
+
+/* A retry cut short must not be completed by the failed attempt's bytes left in rx_buf. */
+void test_STS_Read_Retry_Short_Reply_Not_Completed_By_Failed_Attempt(void) {
+    const mock_step_t steps[] = { {rt_bad, EXPECTED_READ16_ACK_LEN, STS_OK},
+                                  {len_valid, EXPECTED_READ16_ACK_LEN - 2U, STS_OK} };
+    use_rt_bus(steps, 2U, 1U);
+    memcpy(rt_bad, len_valid, EXPECTED_READ16_ACK_LEN);
+    rt_bad[IDX_HEADER_START] = RT_CORRUPT_BYTE;   /* attempt 1: full reply, header hit by noise */
+    len_bus.bus.receive = short_ok_rx_second_attempt;
+    uint16_t pos;
+
+    sts_result_t res = rt_read(&pos);
+    short_rx_cut = 0U;
+    TEST_ASSERT_EQUAL_UINT32(2U, script.tx_count);
     TEST_ASSERT_NOT_EQUAL_INT(STS_OK, res);
     TEST_ASSERT_EQUAL_HEX16(LEN_POSITION_SENTINEL, pos);
 }

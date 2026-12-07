@@ -81,6 +81,8 @@ void test_STS_ExecuteCommand_Length_Mismatch(void);
 void test_STS_ExecuteCommand_Truncated_Packet(void);
 void test_STS_Primitives_Read_Broadcast_Forbidden(void);
 void test_STS_ExecuteCommand_Null_Cmd_Guard(void);
+void test_STS_Read_Reply_Written_During_Transmit_Survives(void);
+void test_STS_ExecuteCommand_Broadcast_Clears_Rx_Buffer(void);
 void test_STS_ExecuteCommand_Null_Servo_Guard(void);
 void test_STS_ExecuteCommand_Null_RxOut_Discards_Payload(void);
 void test_STS_ExecuteCommand_RX_Buffer_Overflow(void);
@@ -321,6 +323,7 @@ void test_STS_SetID_Not_Resent_After_Corrupted_Ack(void);
 void test_STS_Every_Read_Function_Retried(void);
 void test_STS_Every_Write_Function_Single_Attempt(void);
 void test_STS_Read_Short_Reply_Not_Completed_By_Stale_Buffer(void);
+void test_STS_Read_Retry_Short_Reply_Not_Completed_By_Failed_Attempt(void);
 void test_STS_Write_Not_Sent_When_Packet_Cannot_Be_Built(void);
 
 /* Verified writes */

@@ -1,6 +1,6 @@
 # Porting Guide
 
-The core (`sts_protocol`, `sts_servo`, `sts_servo_cmd`) has no platform dependencies. Porting to a new MCU means supplying transport callbacks and nothing else. `Lib/STS_Servo/Ports/sts_ports_stm32.c` is a worked reference implementation for STM32F103.
+The core (`sts_protocol`, `sts_servo`, `sts_servo_cmd`) has no platform dependencies. Porting to a new MCU means supplying transport callbacks and nothing else. `Lib/STS_Servo/Ports/sts_ports_stm32.c` is a worked reference implementation for STM32F103, except that its receive callback does not yet meet the contract (see the known exception under [Receive length and timeout behaviour](#receive-length-and-timeout-behaviour)).
 
 ## The contract
 
@@ -15,6 +15,12 @@ typedef sts_result_t (*sts_hal_flush_rx_t)(sts_bus_t *bus);
 `transmit` and `receive` are required. `flush_rx` is optional; if left `NULL`, `STS_Bus_FlushRx` returns `STS_OK` and does nothing.
 
 Every callback receives the bus handle, so platform state is reached through `bus->port_handle` rather than through globals. The core never dereferences `port_handle`; it is opaque and may be `NULL` if your transport does not need one.
+
+What each callback must do:
+
+- `transmit` sends the packet and starts a transaction. Bytes received before it, and the bytes it sends, are not part of the reply.
+- `receive` copies the next `len` bytes of that transaction's reply into `data`, or fails. The engine calls it twice per reply (see [Receive length and timeout behaviour](#receive-length-and-timeout-behaviour)), and each call continues where the last one stopped.
+- `flush_rx` discards everything received so far.
 
 `receive` must never return the bytes `transmit` just sent. An echoed ping is itself a valid packet, so the engine would read it as a reply from a servo reporting a hardware fault. A half-duplex port whose transmitter disables the receiver cannot echo; a full-duplex adapter can. To check a port, ping an ID with no servo connected: a conforming port returns `STS_ERR_TIMEOUT`, an echoing one returns `STS_ERR_HARDWARE`.
 
@@ -54,9 +60,9 @@ The bus handle owns both buffers: `tx_buf` and `rx_buf`, each `128` bytes (`STS_
 - The `data` pointer passed to `transmit` points into `bus->tx_buf`.
 - The `data` pointer passed to `receive` points into `bus->rx_buf`.
 - TX must finish using `data` before `transmit` returns. The STM32 port waits for UART transmit completion.
-- RX buffers must not be cleared or reused while DMA can still write to them. The STM32 port arms RX DMA inside `transmit`, so RX can remain active after that callback returns. `receive` waits for completion or aborts reception on failure.
+- The engine clears `rx_buf` before every `transmit` and not again during the transaction, so a port may receive straight into `rx_buf` from the moment `transmit` starts. The STM32 port does this: it arms RX DMA into `rx_buf` inside `transmit`, so reception continues after that callback returns. `receive` waits for completion or aborts reception on failure.
 
-**Current integration limitation:** the command engine clears `rx_buf` after `transmit` returns, even though the STM32 port has already armed DMA into that buffer. A sufficiently early response can therefore be partly or entirely erased. The buffer clear needs to happen before RX is armed; the current bench results do not eliminate this race. Commands that skip `receive` also leave the port's RX operation armed until an interrupt or the next transmit aborts it, so the bus must remain alive during that interval.
+**Current integration limitation:** commands that skip `receive` leave the STM32 port's RX operation armed until an interrupt or the next transmit aborts it, so the bus must remain alive during that interval.
 
 `sts_bus_t` is self-contained, so it can be a static or stack object with no further setup.
 
@@ -68,12 +74,9 @@ The engine performs a two-stage receive per transaction:
 2. The engine adds the four header bytes to the length field. That total must equal the caller's `expected_rx_len` and be at most `STS_MAX_RX_BUFFER` (128). Otherwise the attempt returns `STS_ERR_MALFORMED` and calls `flush_rx`; a read then retries if attempts remain.
 3. **Stage 2** requests `packet_len_field` further bytes into `&rx_buf[4]`.
 
-Two implementation strategies both satisfy this:
+Each stage must receive exactly `len` bytes into `data`, or fail.
 
-- **Byte-count transports** (blocking or interrupt-driven) honour `data` and `len` literally, reading exactly `len` bytes into `data` for each stage.
-- **Whole-packet transports** (the STM32 DMA port) ignore `data` and `len`, capture the entire response into `bus->rx_buf` in one operation, and return `STS_OK` on both stage calls once the packet has arrived. This works because both stages address the same buffer the DMA already filled, so the second call finds the data in place and returns immediately.
-
-If you take the second approach, `receive` must still reject a response shorter than `STS_PKT_FIXED_TOTAL`; otherwise stage 1 will hand the engine an uninitialised length byte.
+**Known exception:** the STM32 port does not meet this yet. It captures the whole reply into `bus->rx_buf` by DMA, ignores `data` and `len`, and returns `STS_OK` on both stages once at least four bytes have arrived. A reply cut short can therefore reach the parser with bytes that never arrived; because the engine clears `rx_buf` before each transmit, those bytes read as zero rather than as an earlier reply. The planned rewrite of the port's receive path removes this exception.
 
 `timeout_ms` is supplied per command and defaults to `STS_DEFAULT_TIMEOUT_MS` (10 ms). Return `STS_ERR_TIMEOUT` when it expires. A read retries after a timeout; a write returns it.
 
@@ -99,7 +102,7 @@ If your transport uses an external direction-switching adapter, arm reception *b
 
 ### Current receive-timing limitations
 
-Besides the buffer-clear race described above, the half-duplex path enables the receiver before starting RX DMA. This leaves a short setup window before DMA can service incoming bytes. The latest tests establish operation at the tested response timing, not a bound on the minimum response delay the port can support.
+The half-duplex path enables the receiver before starting RX DMA. This leaves a short setup window before DMA can service incoming bytes. The latest tests establish operation at the tested response timing, not a bound on the minimum response delay the port can support.
 
 `USART2_IRQHandler` also checks the IDLE status flag without checking whether the IDLE interrupt is enabled. If IDLE is pending when another UART source triggers the handler, the IDLE callback can run outside the intended receive window. These are review findings in the current implementation; the AF_OD/comment update does not change their behavior.
 
