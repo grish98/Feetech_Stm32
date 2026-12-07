@@ -38,12 +38,25 @@
 /* Forward declaration of the bus for the function pointers */
 typedef struct sts_bus_s sts_bus_t;
 typedef struct sts_servo_t sts_servo_t;
+/* Transport callbacks. Each receives the bus, so a port reaches its state through port_handle.
+ * Contract detail: docs/porting.md. */
+
 /**
- * @brief Context-Aware HAL Function Pointers.
- * The bus itself is passed in, allowing the HAL to access the port_handle.
+ * @brief Transport transmit: sends the packet and starts a transaction. The engine clears rx_buf
+ *        before every transmit, so a port may start receiving into rx_buf while it transmits.
  */
 typedef sts_result_t (*sts_hal_transmit_t)(sts_bus_t *bus, const uint8_t *data, uint16_t len);
+
+/**
+ * @brief Transport receive: copies the next len bytes of the current transaction's reply into data,
+ *        or fails. Bytes received before the transmit, and the transmitted bytes themselves, are not
+ *        part of the reply.
+ */
 typedef sts_result_t (*sts_hal_receive_t)(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout_ms);
+
+/**
+ * @brief Transport flush: discards everything received so far.
+ */
 typedef sts_result_t (*sts_hal_flush_rx_t)(sts_bus_t *bus);
 
 /**
@@ -53,7 +66,7 @@ struct sts_bus_s {
     void *port_handle;              /**< Opaque pointer to the physical UART hardware */
     sts_hal_transmit_t transmit;    /**< Injected TX function */
     sts_hal_receive_t receive;      /**< Injected RX function */
-    sts_hal_flush_rx_t flush_rx;    /**<  drain stale RX bytes before read retries and after a bad length. NULL = no-op. */
+    sts_hal_flush_rx_t flush_rx;    /**< Discards everything received so far; called before read retries and after a bad length. NULL = no-op. */
 
     uint8_t max_read_retries;       /**< Read and ping retries, 0 to STS_MAX_READ_RETRIES (above that, engine commands return STS_ERR_INVALID_PARAM). The engine never retries a write; verified torque, mode and limit writes re-send once. */
 
@@ -107,9 +120,10 @@ sts_result_t STS_Bus_Transmit(sts_bus_t *bus, const uint8_t *data, uint16_t len)
 sts_result_t STS_Bus_Receive(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout);
 
 /**
- * @brief  Drains stale bytes from the RX buffer before a read retry and after a bad reply length.
- *         No-op if the port did not register a flush_rx function.
- * @return STS_OK always (flush failures are non-fatal).
+ * @brief  Discards everything the port has received so far; called before a read retry and after a
+ *         bad reply length. No-op if the port did not register a flush_rx function.
+ * @return STS_ERR_NULL_PTR if bus is NULL, STS_OK if no flush_rx is registered, else the port's result.
+ *         The engine ignores the result.
  */
 sts_result_t STS_Bus_FlushRx(sts_bus_t *bus);
 

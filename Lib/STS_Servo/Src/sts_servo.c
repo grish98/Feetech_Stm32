@@ -105,14 +105,15 @@ static sts_result_t sts_attempt(sts_servo_t *servo, const sts_cmd_t *cmd, uint16
     static uint16_t dummy_len;
     uint8_t *rx_buf = servo->bus->rx_buf;
 
+    /* Before the transmit: a port may start receiving into rx_buf while it transmits. */
+    (void)memset(rx_buf, 0, STS_MAX_RX_BUFFER);
+
     sts_result_t res = STS_Bus_Transmit(servo->bus, servo->bus->tx_buf, tx_len);
     if (res != STS_OK) return res;
 
     if (servo->id >= STS_ID_BROADCAST_SYNC || cmd->expected_rx_len == 0U) {
         return STS_OK;
     }
-
-    (void)memset(rx_buf, 0, STS_MAX_RX_BUFFER);
 
     res = STS_Bus_Receive(servo->bus, rx_buf, STS_PKT_FIXED_TOTAL, cmd->timeout_ms);
     if (res != STS_OK) return res;
@@ -436,8 +437,11 @@ static uint8_t sts_faulted_reply_value(const sts_servo_t *servo, uint16_t data_l
         sts_calculate_checksum(rx, total, &cs) != STS_OK || cs != rx[total - 1U]) {
         return 0U;
     }
-    *value_out = (data_len == STS_DATA_LEN_8BIT) ? (uint16_t)rx[STS_IDX_PARAM_START]
-               : (uint16_t)(rx[STS_IDX_PARAM_START] | (rx[STS_IDX_PARAM_START + 1U] << 8U));
+    uint16_t value = rx[STS_IDX_PARAM_START];
+    if (data_len != STS_DATA_LEN_8BIT) {
+        value = (uint16_t)(value | ((uint16_t)rx[STS_IDX_PARAM_START + 1U] << 8U));
+    }
+    *value_out = value;
     return 1U;
 }
 
