@@ -194,6 +194,18 @@ else()
     target_compile_definitions(test_servo PRIVATE UNIT_TESTING)
     add_test(NAME ServoTests COMMAND test_servo)
 
+    # ---  Servo tests again with 1-byte enums, as arm-none-eabi builds the firmware ---
+    add_executable(test_servo_short_enums ${TEST_SERVO_SOURCES} ${DRIVER_SOURCES})
+    target_include_directories(test_servo_short_enums PRIVATE
+        Lib/STS_Servo/Inc
+        Tests
+        Tests/Unity
+        App/Inc
+    )
+    target_compile_definitions(test_servo_short_enums PRIVATE UNIT_TESTING)
+    target_compile_options(test_servo_short_enums PRIVATE -fshort-enums)
+    add_test(NAME ServoTestsShortEnums COMMAND test_servo_short_enums)
+
     # ---  Ring Buffer Test Executable ---
     add_executable(test_ring_buffer ${TEST_RING_BUFFER_SOURCES})
     target_include_directories(test_ring_buffer PRIVATE
@@ -247,8 +259,8 @@ else()
         "test_Default_Handler_Fails_The_Test:FAIL[^\r\n]*transmit cap exceeded.*test_Null_Hook_Falls_Back_To_Default_Handler:FAIL[^\r\n]*transmit cap exceeded.*-[\r\n]+2 Tests 2 Failures 0 Ignored")
 
     # Every test target gets the strict warning set; Unity is third-party and is built without warnings.
-    set(HOST_TEST_TARGETS test_protocol test_servo test_ring_buffer test_dma_sampler test_hw_report test_script_fail
-                          test_app)
+    set(HOST_TEST_TARGETS test_protocol test_servo test_servo_short_enums test_ring_buffer test_dma_sampler
+                          test_hw_report test_script_fail test_app)
     set_source_files_properties(Tests/Unity/unity.c PROPERTIES COMPILE_OPTIONS "-w")
     foreach(test_target ${HOST_TEST_TARGETS})
         target_compile_options(${test_target} PRIVATE ${STS_STRICT_WARNINGS})
@@ -264,8 +276,8 @@ else()
     endforeach()
 
     # A hung test fails the run instead of stalling it; each suite takes well under a second.
-    set_tests_properties(ProtocolTests ServoTests RingBufferTests DmaSamplerTests HwReportTests ScriptFailTests
-                         AppTests
+    set_tests_properties(ProtocolTests ServoTests ServoTestsShortEnums RingBufferTests DmaSamplerTests HwReportTests
+                         ScriptFailTests AppTests
                          PROPERTIES TIMEOUT 10)
 
     # --- Doxygen Section ---

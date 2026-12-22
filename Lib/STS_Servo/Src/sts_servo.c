@@ -323,7 +323,16 @@ sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
  * REGISTER ACCESS PRIMITIVES
  * ========================================================================== */
 
+/* A broadcast write that reaches the ID register would renumber every servo on the bus. */
+static uint8_t is_broadcast_id_write(const sts_servo_t *servo, uint8_t reg_addr, uint32_t len) {
+    return (servo != NULL && servo->id >= STS_ID_BROADCAST_SYNC && reg_addr <= STS_REG_ID &&
+            (uint32_t)reg_addr + len > (uint32_t)STS_REG_ID) ? 1U : 0U;
+}
+
 sts_result_t STS_Write8(sts_servo_t *servo, uint8_t reg_addr, uint8_t value) {
+    if (is_broadcast_id_write(servo, reg_addr, STS_DATA_LEN_8BIT) != 0U) {
+        return STS_ERR_INVALID_PARAM;
+    }
     uint8_t params[STS_WRITE8_PARAM_LEN] = {reg_addr, value};
 
     sts_cmd_t cmd = {
@@ -341,6 +350,9 @@ sts_result_t STS_Write8(sts_servo_t *servo, uint8_t reg_addr, uint8_t value) {
 }
 
 sts_result_t STS_Write16(sts_servo_t *servo, uint8_t reg_addr, uint16_t value) {
+    if (is_broadcast_id_write(servo, reg_addr, STS_DATA_LEN_16BIT) != 0U) {
+        return STS_ERR_INVALID_PARAM;
+    }
     uint8_t params[STS_WRITE16_PARAM_LEN];
     params[0] = reg_addr;
     params[1] = (uint8_t)(value & 0xFFU);         

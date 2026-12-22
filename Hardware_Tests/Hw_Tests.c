@@ -41,7 +41,7 @@
 #define MIN_SPEED              750U   // steps/s; below target to tolerate ramp-up averaging
 #define MAX_SPEED_MARGIN       150U   // upper bound = target + margin; catches uncapped runs while tolerating <100ms EMI bursts
 #define TARGET_SLOW_ACCEL      10U    // lower register value = slower ramp on STS servos
-#define MIN_SLOW_MOVE_TIME_MS  1500U  // 2000-step move (1000→3000): measured 2662–2849 ms with accel=10 (200-run campaign); uncapped (accel=0) ~360ms; threshold sits midway
+#define MIN_SLOW_MOVE_TIME_MS  1500U  // 2000-step move (1000→3000): measured 2662–2849 ms with accel=10 (200-run campaign); uncapped (accel=0) 427 ms measured; threshold sits midway
 #define ACCEL_TRACE_SAMPLES    20U    // one sample per ACCEL_TRACE_PERIOD_MS covers the 8 s move timeout
 #define ACCEL_TRACE_PERIOD_MS  500U
 #define ACCEL_SLOW_MOVE_MS     3500U  // measured moves take 2673 to 2948 ms; longer ones are traced
@@ -387,7 +387,7 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
      * a different speed limit gives a different time; ACCEL-independence unverified).
      * With GOAL_SPEED=0, the ACCEL ramp is active: accel=10 measured 2662–2849ms
      * (200-run campaign, 2000-step move); if ACCEL is zero the servo runs uncapped
-     * (~360ms), which MIN_SLOW_MOVE_TIME_MS catches. */
+     * (427 ms measured), which MIN_SLOW_MOVE_TIME_MS catches. */
     /* goal_speed in [Accel] log: 0 = accel profile active (2662–2849ms, accel=10), non-zero = constant-speed (~2013ms at cap=1000) */
     ASSERT_QUIESCENT(servo, "Accel", 35);
     PREP_CHECK(STS_SetTargetPosition(servo, TARGET_POS_TEST), TEST_ID_PREP_ACCEL, "Move command failed");

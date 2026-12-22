@@ -173,12 +173,16 @@ sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
  * @note  One attempt, never retried. If the command was sent and the call fails, the outcome
  *        is unknown; argument errors send nothing. Read the register back where it matters, or use
  *        STS_Write8Verified.
+ * @return STS_ERR_INVALID_PARAM, with nothing sent, for a write to the ID register (0x05) from a broadcast
+ *         handle: it would renumber every servo on the bus.
  */
 sts_result_t STS_Write8(sts_servo_t *servo, uint8_t reg_addr, uint8_t value);
 
 /**
  * @brief Writes a word (16-bit) to a specific servo register (Little-Endian).
  * @note  One attempt, never retried; see STS_Write8.
+ * @return STS_ERR_INVALID_PARAM, with nothing sent, for a broadcast write that covers the ID register
+ *         (reg_addr 0x04 or 0x05).
  */
 sts_result_t STS_Write16(sts_servo_t *servo, uint8_t reg_addr, uint16_t value);
 

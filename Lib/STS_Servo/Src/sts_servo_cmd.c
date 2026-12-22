@@ -33,7 +33,7 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable) {
     return STS_Write8(servo, STS_REG_TORQUE_ENABLE, value);
 }
 
-sts_result_t STS_SetOperatingMode(sts_servo_t *servo, sts_operating_mode_t mode) {
+sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -63,12 +63,17 @@ sts_result_t STS_GetPresentPosition(sts_servo_t *servo, uint16_t *position_out) 
     return STS_Read16(servo, STS_REG_PRESENT_POSITION, position_out);
 }
 
-sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, sts_direction_t dir) {
+/* Only the two enum values: anything else would be truncated into the direction bit. */
+static uint8_t direction_is_valid(uint32_t dir) {
+    return (dir <= (uint32_t)STS_DIR_CW) ? 1U : 0U;
+}
+
+sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, uint32_t dir) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
 
-    if (speed > STS_MAX_SPEED) {
+    if (speed > STS_MAX_SPEED || direction_is_valid(dir) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
@@ -105,12 +110,12 @@ sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration
     return STS_Write8(servo, STS_REG_ACCELERATION, (uint8_t)acceleration);
 }
 
-sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, sts_direction_t dir) {
+sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, uint32_t dir) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
 
-    if (pwm > STS_MAX_PWM) {
+    if (pwm > STS_MAX_PWM || direction_is_valid(dir) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
@@ -118,12 +123,12 @@ sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, sts_direction_t 
     return STS_Write16(servo, STS_REG_GOAL_SPEED, reg_val);
 }
 
-sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, sts_direction_t dir) {
+sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
 
-    if (steps > STS_MAX_STEP) {
+    if (steps > STS_MAX_STEP || direction_is_valid(dir) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
@@ -190,17 +195,28 @@ sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock) {
     return STS_Write8(servo, STS_REG_LOCK, value);
 }
 
-sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
+/* The ID write alone; the handle is left as it is. */
+static sts_result_t write_id(sts_servo_t *servo, uint32_t new_id) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
-    if (new_id > STS_ID_BROADCAST_SYNC) {
+    /* A broadcast handle would renumber every servo on the bus. */
+    if (new_id >= STS_ID_BROADCAST_SYNC || servo->id >= STS_ID_BROADCAST_SYNC) {
         return STS_ERR_INVALID_PARAM;
     }
 
     /* Caller must unlock EEPROM before this and lock it immediately after.
      * Not bundled here to prevent accidental flash wear on misuse. */
     return STS_Write8(servo, STS_REG_ID, (uint8_t)new_id);
+}
+
+sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
+    sts_result_t res = write_id(servo, new_id);
+    /* The servo acknowledges from its old ID, then answers only at the new one. */
+    if (res == STS_OK) {
+        servo->id = (uint8_t)new_id;
+    }
+    return res;
 }
 
 /* --- Verified writes --- */
@@ -238,7 +254,7 @@ sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable) {
     return verify8_resend_once(servo, STS_REG_TORQUE_ENABLE, value);
 }
 
-sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, sts_operating_mode_t mode) {
+sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, uint32_t mode) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -267,7 +283,7 @@ sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id) {
     }
 
     /* Never re-sent: a repeat would go to the old ID after a change that happened. */
-    sts_result_t res = STS_SetID(servo, new_id);
+    sts_result_t res = write_id(servo, new_id);
     if (res == STS_ERR_NULL_PTR || res == STS_ERR_INVALID_PARAM) {
         return res;
     }
