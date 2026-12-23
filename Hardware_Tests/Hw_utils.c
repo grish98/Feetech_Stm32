@@ -119,7 +119,8 @@ sts_result_t STS_Teardown(sts_servo_t *servo) {
 
     /* The servo's RAM registers survive STM32 resets as long as servo power is on.
      * A lost write would leave the old value to poison the next run, so each clear
-     * is read back. Every step is attempted; the first failure fails the teardown. */
+     * is read back. That cannot show a write the servo stored but did not act on; the
+     * driver's gap prevents those. Every step is attempted; the first failure fails the teardown. */
     sts_result_t first_err = STS_OK;
     teardown_note(&first_err, Hw_ClearRegister16(servo, STS_REG_GOAL_TIME), "clearing goal time");
     teardown_note(&first_err, Hw_ClearRegister16(servo, STS_REG_GOAL_SPEED), "clearing goal speed");
