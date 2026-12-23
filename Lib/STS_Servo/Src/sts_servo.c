@@ -9,8 +9,8 @@
  * protocol. It provides a hardware-agnostic interface for motor control through
  * the following functional areas:
  *
- * - Bus HAL: STS_Bus_Init maps platform transmit/receive function pointers
- *   onto a shared bus handle.
+ * - Bus HAL: STS_Bus_Init maps the platform's transmit, receive and clock
+ *   functions onto a shared bus handle.
  *
  * - Servo Handle: STS_Servo_Init binds a servo ID to a bus and initialises
  *   online state to offline.
@@ -23,6 +23,10 @@
  *   Broadcast IDs and expected_rx_len == 0 skip the receive entirely.
  *   Writes make one attempt (sts_execute_command); reads and ping retry up to
  *   max_read_retries times (sts_execute_read).
+ *
+ * - Write gap: the servo can drop a goal, speed or acceleration write that
+ *   another write follows at once, so after a write to 0x29 to 0x2F the next
+ *   write to that servo waits until the clock has advanced by STS_WRITE_GAP_MS.
  *
  * - Ping: STS_servo_ping issues a PING instruction and updates is_online,
  *   distinguishing communication failures from servo hardware errors.
@@ -138,6 +142,80 @@ static sts_result_t sts_attempt(sts_servo_t *servo, const sts_cmd_t *cmd, uint16
     return sts_parse_response(servo->id, rx_buf, total_expected_size, safe_out, safe_size, safe_len);
 }
 
+/* --- Gap after a motion write; measurements in docs/design-decisions.md --- */
+
+/* The value the command writes to reg, or -1 if it does not write reg. tx_params is the address, then the data. */
+static int32_t sts_written_value(const sts_cmd_t *cmd, uint8_t reg) {
+    if (cmd->instruction != STS_INST_WRITE || cmd->tx_param_len < STS_WRITE8_PARAM_LEN || reg < cmd->tx_params[0]) {
+        return -1;
+    }
+    uint32_t index = 1U + (uint32_t)reg - cmd->tx_params[0];
+    return (index < cmd->tx_param_len) ? (int32_t)cmd->tx_params[index] : -1;
+}
+
+static uint8_t sts_is_motion_write(const sts_cmd_t *cmd) {
+    for (uint8_t reg = STS_REG_MOTION_FIRST; reg <= STS_REG_MOTION_LAST; reg++) {
+        if (sts_written_value(cmd, reg) >= 0) {
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+/* When a motion write returns, only gaps started in the same tick or the one before are still open: two maps. */
+_Static_assert(STS_WRITE_GAP_MS == 2U, "motion_ids and motion_ids_prev cover a gap of 2 ticks");
+
+static uint8_t sts_has_id(const uint8_t *ids, uint8_t id) {
+    return (uint8_t)((ids[id / 8U] >> (id % 8U)) & 1U);
+}
+
+static void sts_add_id(uint8_t *ids, uint8_t id) {
+    ids[id / 8U] |= (uint8_t)(1U << (id % 8U));
+}
+
+static sts_result_t sts_wait_gap(const sts_servo_t *servo) {
+    const sts_bus_t *bus = servo->bus;
+    uint32_t start_ms = bus->motion_write_ms;
+    if (sts_has_id(bus->motion_ids, servo->id) == 0U) {
+        if (sts_has_id(bus->motion_ids_prev, servo->id) == 0U) {
+            return STS_OK;
+        }
+        start_ms--;
+    }
+    if (bus->get_tick_ms == NULL) {
+        return STS_ERR_CLOCK;
+    }
+    for (uint32_t polls = 0U; polls < STS_CLOCK_MAX_POLLS; polls++) {
+        if ((uint32_t)(bus->get_tick_ms() - start_ms) >= STS_WRITE_GAP_MS) {
+            return STS_OK;
+        }
+    }
+    return STS_ERR_CLOCK;
+}
+
+/* Starts the gap, whatever the write returned: a write without a reply may still have arrived. */
+static void sts_start_gap(const sts_servo_t *servo) {
+    sts_bus_t *bus = servo->bus;
+    uint32_t now = (bus->get_tick_ms != NULL) ? bus->get_tick_ms() : bus->motion_write_ms;
+    uint32_t ticks = now - bus->motion_write_ms;
+    if (ticks != 0U) {
+        /* One tick later, these IDs become the previous ones. After more ticks, no earlier gap is still open. */
+        if (ticks == 1U) {
+            (void)memcpy(bus->motion_ids_prev, bus->motion_ids, sizeof(bus->motion_ids_prev));
+        } else {
+            (void)memset(bus->motion_ids_prev, 0, sizeof(bus->motion_ids_prev));
+        }
+        (void)memset(bus->motion_ids, 0, sizeof(bus->motion_ids));
+    }
+    bus->motion_write_ms = now;
+    if (servo->id < STS_ID_BROADCAST_SYNC) {
+        sts_add_id(bus->motion_ids, servo->id);
+        sts_add_id(bus->motion_ids, STS_ID_BROADCAST_SYNC);   /* A broadcast reaches this servo too, so it has to wait */
+    } else {
+        (void)memset(bus->motion_ids, 0xFF, sizeof(bus->motion_ids));
+    }
+}
+
 /**
  * @brief  Single-attempt transaction path, used by every write.
  *
@@ -150,6 +228,9 @@ static sts_result_t sts_attempt(sts_servo_t *servo, const sts_cmd_t *cmd, uint16
  * IDs or expected_rx_len == 0. Never retries. If the command was sent and the
  * call fails, the outcome is unknown; argument errors send nothing. Read-back
  * advice: see sts_servo_cmd.h.
+ * Waits first if the servo is still inside the gap after a motion write. If the
+ * clock does not advance, the write is not sent and STS_ERR_CLOCK is returned;
+ * only a write of 0 to torque enable is sent anyway.
  *
  * @note Not thread-safe. For RTOS support, take the per-bus mutex here and in
  *       sts_execute_read, and hold it for the whole call, counter updates included.
@@ -164,8 +245,16 @@ STATIC_TESTABLE sts_result_t sts_execute_command(sts_servo_t *servo, const sts_c
     sts_result_t res = sts_prepare(servo, cmd, &tx_len);
     if (res != STS_OK) return res;
 
+    res = sts_wait_gap(servo);
+    if (res != STS_OK && sts_written_value(cmd, STS_REG_TORQUE_ENABLE) != (int32_t)STS_TORQUE_DISABLE) {
+        return res;
+    }
+
     servo->bus->total_transactions++;
     res = sts_attempt(servo, cmd, tx_len);
+    if (sts_is_motion_write(cmd) != 0U) {
+        sts_start_gap(servo);
+    }
 
     if (res != STS_OK && res != STS_ERR_HARDWARE) {
         servo->bus->hard_failures++;
@@ -224,8 +313,9 @@ STATIC_TESTABLE sts_result_t sts_execute_read(sts_servo_t *servo, const sts_cmd_
     return res;
 }
 
-sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t tx_func, sts_hal_receive_t rx_func) {
-    if (bus == NULL || tx_func == NULL || rx_func == NULL) {
+sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t tx_func, sts_hal_receive_t rx_func,
+                          sts_hal_get_tick_t get_tick_ms) {
+    if (bus == NULL || tx_func == NULL || rx_func == NULL || get_tick_ms == NULL) {
         return STS_ERR_NULL_PTR;
     }
     memset(bus, 0, sizeof(sts_bus_t));
@@ -233,6 +323,7 @@ sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t 
     bus->port_handle = port_handle;
     bus->transmit = tx_func;
     bus->receive = rx_func;
+    bus->get_tick_ms = get_tick_ms;
 
     return STS_OK;
 }
@@ -242,7 +333,7 @@ sts_result_t STS_Servo_Init(sts_servo_t *servo, sts_bus_t *bus, uint32_t id) {
         return STS_ERR_NULL_PTR;
     }
 
-    if (bus->transmit == NULL || bus->receive == NULL) {
+    if (bus->transmit == NULL || bus->receive == NULL || bus->get_tick_ms == NULL) {
     return STS_ERR_INVALID_PARAM;
     }
 
@@ -292,7 +383,8 @@ sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
     if (bus == NULL || found_id == NULL) {
         return STS_ERR_NULL_PTR;
     }
-    if (bus->transmit == NULL || bus->receive == NULL || first_id > last_id || last_id >= STS_MAX_ID) {
+    if (bus->transmit == NULL || bus->receive == NULL || bus->get_tick_ms == NULL ||
+        first_id > last_id || last_id >= STS_MAX_ID) {
         return STS_ERR_INVALID_PARAM;
     }
 
@@ -481,11 +573,15 @@ sts_result_t STS_Write8Verified(sts_servo_t *servo, uint8_t reg_addr, uint8_t va
         return STS_ERR_INVALID_PARAM;
     }
 
-    /* The write's own result is not final: a lost acknowledgement may hide a write that took effect. */
-    (void)STS_Write8(servo, reg_addr, value);
+    /* A failed write is not final: a lost acknowledgement may hide a write that took effect. A write that was
+     * never sent is. */
+    sts_result_t res = STS_Write8(servo, reg_addr, value);
+    if (res == STS_ERR_CLOCK) {
+        return res;
+    }
 
     uint8_t read_back = 0U;
-    sts_result_t res = STS_Read8(servo, reg_addr, &read_back);
+    res = STS_Read8(servo, reg_addr, &read_back);
     return sts_compare_read_back(servo, res, STS_DATA_LEN_8BIT, read_back, value);
 }
 
@@ -497,9 +593,12 @@ sts_result_t STS_Write16Verified(sts_servo_t *servo, uint8_t reg_addr, uint16_t 
         return STS_ERR_INVALID_PARAM;
     }
 
-    (void)STS_Write16(servo, reg_addr, value);
+    sts_result_t res = STS_Write16(servo, reg_addr, value);
+    if (res == STS_ERR_CLOCK) {
+        return res;
+    }
 
     uint16_t read_back = 0U;
-    sts_result_t res = STS_Read16(servo, reg_addr, &read_back);
+    res = STS_Read16(servo, reg_addr, &read_back);
     return sts_compare_read_back(servo, res, STS_DATA_LEN_16BIT, read_back, value);
 }

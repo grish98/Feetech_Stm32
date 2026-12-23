@@ -54,6 +54,7 @@ int main(void) {
     RUN_TEST(test_STS_Servo_Init_Success);
     RUN_TEST(test_STS_Servo_Init_Null_Servo);
     RUN_TEST(test_STS_Servo_Init_Null_Bus);
+    RUN_TEST(test_STS_Servo_Init_Rejects_Bus_Without_Transmit_Or_Receive);
     RUN_TEST(test_STS_Servo_Init_BroadcastSync_ID_Rejected);
     RUN_TEST(test_STS_Servo_Init_BroadcastAsync_ID_Rejected);
     RUN_TEST(test_STS_Servo_Init_MinID_Accepted);
@@ -411,6 +412,35 @@ int main(void) {
     RUN_TEST(test_STS_Write8Verified_Unreadable_Faulted_Reply_Is_Verify);
     RUN_TEST(test_STS_SetTorqueEnableVerified_Caller_Error_Not_Resent);
     RUN_TEST(test_STS_SetTorqueLimitVerified_Caller_Error_Not_Resent);
+    RUN_TEST(test_STS_Bus_Init_Null_Clock);
+    RUN_TEST(test_STS_Bus_Without_Clock_Is_Rejected);
+    RUN_TEST(test_STS_Gap_Back_To_Back_Writes_Are_Spaced);
+    RUN_TEST(test_STS_Gap_One_Tick_Is_Not_Enough);
+    RUN_TEST(test_STS_Gap_Not_Shortened_By_A_Tick_While_It_Starts);
+    RUN_TEST(test_STS_Gap_Kept_On_A_Fast_Processor);
+    RUN_TEST(test_STS_Gap_Counts_From_The_End_Of_The_Earlier_Write);
+    RUN_TEST(test_STS_Gap_Starts_Only_After_A_Motion_Register);
+    RUN_TEST(test_STS_Gap_Starts_Whatever_The_Write_Returned);
+    RUN_TEST(test_STS_Gap_Holds_Back_Only_The_Same_Servo);
+    RUN_TEST(test_STS_Gap_Runs_From_The_Servos_Own_Write);
+    RUN_TEST(test_STS_Gap_Three_Servos_Any_Ticks_Apart);
+    RUN_TEST(test_STS_Gap_Ignores_An_Old_Motion_Write);
+    RUN_TEST(test_STS_Gap_Shared_By_Handles_With_One_Id);
+    RUN_TEST(test_STS_Gap_Broadcast_Counts_For_Every_Servo);
+    RUN_TEST(test_STS_Gap_Broadcast_Holds_Back_Every_Id);
+    RUN_TEST(test_STS_Gap_Broadcast_Waits_For_The_Last_Motion_Write);
+    RUN_TEST(test_STS_Gap_Does_Not_Apply_To_Reads);
+    RUN_TEST(test_STS_Gap_Survives_Clock_Wrap);
+    RUN_TEST(test_STS_Gap_Is_Over_After_A_Long_Idle_Time);
+    RUN_TEST(test_STS_Gap_Stopped_Clock_Refuses_The_Write);
+    RUN_TEST(test_STS_Gap_Stopped_Clock_Still_Sends_Torque_Off);
+    RUN_TEST(test_STS_Gap_Stopped_Clock_Torque_Off_Reports_A_Lost_Reply);
+    RUN_TEST(test_STS_Gap_Torque_Off_Inside_A_16_Bit_Write);
+    RUN_TEST(test_STS_Gap_Torque_Off_Waits_While_The_Clock_Runs);
+    RUN_TEST(test_STS_Gap_Between_PWM_Clear_And_Mode);
+    RUN_TEST(test_STS_Gap_Verified_Writes_Report_The_Stopped_Clock);
+    RUN_TEST(test_STS_Gap_Refused_Id_Change_Keeps_The_Handle);
+    RUN_TEST(test_STS_Gap_Missing_Clock_Refuses_The_Write);
 
     return UNITY_END();
 }

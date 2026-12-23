@@ -73,6 +73,8 @@
 #define STS_REG_GOAL_TIME       0x2C /**< Target movement duration (2 bytes) */
 #define STS_REG_GOAL_PWM        0x2C /**< PWM mode only: goal PWM (2 bytes); same address as STS_REG_GOAL_TIME */
 #define STS_REG_GOAL_SPEED      0x2E /**< Target movement speed (2 bytes) */
+#define STS_REG_MOTION_FIRST    0x29 /**< First motion register; the driver keeps a gap after a write to one */
+#define STS_REG_MOTION_LAST     0x2F /**< Last motion register: the high byte of the goal speed */
 #define STS_REG_LOCK            0x33 /**< 0: Unlock EPROM, 1: Lock EPROM */
 /** @} */
 

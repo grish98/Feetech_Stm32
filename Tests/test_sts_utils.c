@@ -24,6 +24,14 @@
 #include "unity.h"
 
 mock_uart_t dummy_uart_port = {0};
+mock_clock_t mock_clock = { .step = 1U };
+
+uint32_t mock_get_tick(void) {
+    mock_clock.reads++;
+    mock_clock.last = mock_clock.now;
+    mock_clock.now += mock_clock.step;
+    return mock_clock.last;
+}
 
 
 sts_result_t mock_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {

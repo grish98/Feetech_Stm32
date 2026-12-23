@@ -20,6 +20,13 @@
  * re-sends an absolute register once when the read-back differs or fails.
  * Get functions are retried up to bus->max_read_retries times.
  *
+ * A write waits up to 2 ms if it follows a goal, step, speed, acceleration or PWM
+ * write to the same servo: goal, speed and acceleration writes were seen to be
+ * dropped when another write followed at once. If the millisecond clock passed to
+ * STS_Bus_Init has stopped, the waiting write is not sent and returns STS_ERR_CLOCK
+ * after STS_CLOCK_MAX_POLLS clock reads. Only a torque enable of 0 is still sent
+ * after that wait; a speed, PWM or torque limit of 0 is not.
+ *
  * @attention
  * Copyright (c) 2026 Grisham Balloo. All rights reserved.
  ******************************************************************************
@@ -83,7 +90,8 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
  *       motor at the next torque on, and selecting PWM mode again stops a running motor. If that write fails,
  *       its error is returned and the mode is not written. STS_ERR_HARDWARE is not such a failure: the mode is
  *       still written, and its result is returned. A broadcast handle gets no replies, so a servo that
- *       missed the clear goes unnoticed.
+ *       missed the clear goes unnoticed. If the millisecond clock has stopped, STS_ERR_CLOCK means the mode
+ *       is not written, but the 0 may have been.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
 sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode);
@@ -244,8 +252,9 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
  * Write, then read the register back. Torque enable, mode and torque limit are absolute, so a mismatch or a
  * failed read-back is followed by one re-send and one more read-back. Results: STS_OK confirmed;
  * STS_ERR_HARDWARE confirmed, but the servo flags a fault in its status byte (no re-send);
- * STS_ERR_VERIFY not confirmed; otherwise the failing read-back's code or an argument error (nothing sent,
- * no re-send). A lost acknowledgement still counts in hard_failures when the read-back confirms the write.
+ * STS_ERR_VERIFY not confirmed; otherwise the failing read-back's code, an argument error (nothing sent, no
+ * re-send) or STS_ERR_CLOCK (register not written, no re-send). A lost acknowledgement still counts in
+ * hard_failures when the read-back confirms the write.
  * The read-back follows the write at once: how long a servo takes to answer after an EEPROM-area write
  * (mode, ID) has not been measured, so allow read retries for those.
  * @{
@@ -256,7 +265,7 @@ sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable);
 
 /** @brief STS_SetOperatingMode, confirmed by reading 0x21 back; re-sent once if needed. For STS_MODE_PWM the
  *         0 in 0x2C is confirmed the same way first; if it is not, that error is returned and the mode is not
- *         written. */
+ *         written. After STS_ERR_CLOCK the 0 may have been written, as for STS_SetOperatingMode. */
 sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, uint32_t mode);
 
 /** @brief STS_SetTorqueLimit, confirmed by reading 0x30 back; re-sent once if needed. */
@@ -268,7 +277,8 @@ sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint32_t limit);
  *        STS_ERR_HARDWARE confirms the change and servo->id becomes new_id. new_id must be free on the bus:
  *        another servo already at new_id would answer the ping and confirm a change that did not happen.
  * @return STS_OK confirmed; STS_ERR_VERIFY not confirmed (servo->id unchanged); STS_ERR_INVALID_PARAM for
- *         new_id 254 or above or a broadcast handle, STS_ERR_NULL_PTR for NULL, with nothing sent.
+ *         new_id 254 or above or a broadcast handle, STS_ERR_NULL_PTR for NULL, STS_ERR_CLOCK for a stopped
+ *         clock, with nothing sent.
  */
 sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id);
 

@@ -1,57 +1,74 @@
 # Porting Guide
 
-The core (`sts_protocol`, `sts_servo`, `sts_servo_cmd`) has no platform dependencies. Porting to a new MCU means supplying transport callbacks and nothing else. `Lib/STS_Servo/Ports/sts_ports_stm32.c` is a worked reference implementation for STM32F103, except that its receive callback does not yet meet the contract (see the known exception under [Receive length and timeout behaviour](#receive-length-and-timeout-behaviour)).
+The core (`sts_protocol`, `sts_servo`, `sts_servo_cmd`) has no platform dependencies. Porting to a new MCU means supplying transport callbacks and a millisecond clock, and nothing else. `Lib/STS_Servo/Ports/sts_ports_stm32.c` is a worked reference implementation for STM32F103, except that its receive callback does not yet meet the contract (see the known exception under [Receive length and timeout behaviour](#receive-length-and-timeout-behaviour)).
 
 ## The contract
 
-Three function-pointer types, declared in `sts_servo.h`:
+Four function-pointer types, declared in `sts_servo.h`:
 
 ```c
 typedef sts_result_t (*sts_hal_transmit_t)(sts_bus_t *bus, const uint8_t *data, uint16_t len);
 typedef sts_result_t (*sts_hal_receive_t) (sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout_ms);
 typedef sts_result_t (*sts_hal_flush_rx_t)(sts_bus_t *bus);
+typedef uint32_t     (*sts_hal_get_tick_t)(void);
 ```
 
-`transmit` and `receive` are required. `flush_rx` is optional; if left `NULL`, `STS_Bus_FlushRx` returns `STS_OK` and does nothing.
+`transmit`, `receive` and the clock are required. `flush_rx` is optional; if left `NULL`, `STS_Bus_FlushRx` returns `STS_OK` and does nothing.
 
-Every callback receives the bus handle, so platform state is reached through `bus->port_handle` rather than through globals. The core never dereferences `port_handle`; it is opaque and may be `NULL` if your transport does not need one.
+The three transport callbacks receive the bus handle, so platform state is reached through `bus->port_handle` rather than through globals. The core never dereferences `port_handle`; it is opaque and may be `NULL` if your transport does not need one.
 
 What each callback must do:
 
 - `transmit` sends the packet and starts a transaction. Bytes received before it, and the bytes it sends, are not part of the reply.
 - `receive` copies the next `len` bytes of that transaction's reply into `data`, or fails. The engine calls it twice per reply (see [Receive length and timeout behaviour](#receive-length-and-timeout-behaviour)), and each call continues where the last one stopped.
 - `flush_rx` discards everything received so far.
+- The clock returns a free-running millisecond count (see [The clock](#the-clock)).
 
 `receive` must never return the bytes `transmit` just sent. An echoed ping is itself a valid packet, so the engine would read it as a reply from a servo reporting a hardware fault. A half-duplex port whose transmitter disables the receiver cannot echo; a full-duplex adapter can. To check a port, ping an ID with no servo connected: a conforming port returns `STS_ERR_TIMEOUT`, an echoing one returns `STS_ERR_HARDWARE`.
 
 ### Wiring it up
 
-`STS_Bus_Init` accepts only the two required callbacks. `flush_rx` and `max_read_retries` are assigned directly afterwards, because `STS_Bus_Init` zeroes the whole handle first:
+`STS_Bus_Init` takes the three required functions and returns `STS_ERR_NULL_PTR` if one is missing. `flush_rx` and `max_read_retries` are assigned directly afterwards, because `STS_Bus_Init` zeroes the whole handle first:
 
 ```c
 static sts_bus_t bus;
 
-STS_Bus_Init(&bus, &huart2, MyPort_Transmit, MyPort_Receive);
+STS_Bus_Init(&bus, &huart2, MyPort_Transmit, MyPort_Receive, MyPort_GetTick_ms);
 bus.flush_rx    = MyPort_FlushRx;  /* optional */
 bus.max_read_retries = 2U;         /* reads and ping only; 0 = one attempt */
 ```
 
-Assigning `flush_rx` before `STS_Bus_Init` has no effect: the init call clears it. `max_read_retries` accepts 0 to `STS_MAX_READ_RETRIES` (254); with 255 every transaction, read or write, returns `STS_ERR_INVALID_PARAM` and sends nothing. The engine makes one attempt for every write, because it cannot tell a lost command from a lost acknowledgement; the verified torque-enable, operating-mode and torque-limit functions (`STS_SetTorqueEnableVerified` and the others in `sts_servo_cmd.h`) read the register back and re-send it once if the read-back differs or fails. If the command was sent and the call fails, the outcome is unknown; argument errors send nothing. Read the register back where it matters.
+Assigning `flush_rx` before `STS_Bus_Init` has no effect: the init call clears it. `max_read_retries` accepts 0 to `STS_MAX_READ_RETRIES` (254); with 255 every transaction, read or write, returns `STS_ERR_INVALID_PARAM` and sends nothing. The engine makes one attempt for every write, because it cannot tell a lost command from a lost acknowledgement; the verified torque-enable, operating-mode and torque-limit functions (`STS_SetTorqueEnableVerified` and the others in `sts_servo_cmd.h`) read the register back and re-send it once if the read-back differs or fails. If the command was sent and the call fails, the outcome is unknown; argument errors send nothing, and `STS_ERR_CLOCK` means the write was not sent (when selecting PWM mode, the clear before it may have been). Read the register back where it matters.
 
-## Timing hooks
+## The clock
 
-None are required. The core never asks the platform for the current time or for a delay, so there is no timing hook to implement in order to drive servos. The only timing requirement lives inside your own `receive` implementation, which needs some way to enforce `timeout_ms`, and how you obtain it is up to you.
+The servo can drop a goal, speed or acceleration write that another write follows within about 1 ms (see [design decisions](design-decisions.md#transactions)). After a write that touches registers 0x29 to 0x2F, the driver therefore holds the next write to that servo back until the clock has advanced by `STS_WRITE_GAP_MS` (2). What the clock must do:
 
-`sts_ports_stm32.h` declares two further functions:
+- Count milliseconds in steps of 1. A clock that jumps by 2 ms or more at a time, such as one derived from a 100 Hz RTOS tick, can end the gap too early.
+- Never go back, except to wrap from `0xFFFFFFFF` to 0. A counter that wraps earlier, or a time of day that is corrected while the machine runs, can end a wait at once.
+- Run whenever a write is sent.
+
+On STM32, `HAL_GetTick` fits directly, as long as interrupts are enabled and the driver is not called from an interrupt handler. SysTick has the lowest priority (15), so the count stands still in every handler, and the STM32 port needs the same count to time out a lost reply. With the interrupt priorities this project sets, this is what happens (from a host simulation of the port, not tried on the board):
+
+| Driver called | What happens |
+| --- | --- |
+| With interrupts disabled, or from a handler of priority 0 or 1 | A call that reaches `transmit` never returns: it waits for the DMA and USART2 interrupts, which have priorities 0 and 1. A write that has to wait for the gap is refused before that, unless it turns torque off. |
+| From a handler of priority 2 to 15 | The call returns if the servo answers, so a quick test passes. A write that has to wait for the gap is refused, or sent late if it turns torque off, as described next. If a reply is lost, the call never returns. |
+
+If the clock does not advance while a write has to wait, the driver gives up after `STS_CLOCK_MAX_POLLS` (100000) clock reads and returns `STS_ERR_CLOCK` without sending the write. A write of 0 to torque enable is sent anyway, after the same wait. Every write that has to wait takes this time again, including a repeated torque off. Measured at 72 MHz with a stopped clock, it is 0.05 s with the driver compiled at `-Os`, as in a Release build, and 0.1 s in a Debug build. A working clock must advance 2 ms within that many reads, which it does unless one read takes less than about 20 ns; a build for a faster processor can define a larger value.
+
+The wait polls the clock and does not yield. The driver needs no delay function. Your own `receive` also needs some way to enforce `timeout_ms`, and how you obtain it is up to you. If it uses the same clock, as the STM32 port does, a lost reply is never timed out while that clock stands still.
+
+`sts_ports_stm32.h` declares two timing functions:
 
 ```c
 void     STS_Delay_ms(uint32_t ms);
 uint32_t STS_GetTick_ms(void);
 ```
 
-Nothing currently calls them. The core does not use them, and the STM32 port calls `HAL_Delay` and `HAL_GetTick` directly. Treat them as vestigial rather than as part of the porting contract.
+The example application passes `STS_GetTick_ms` to `STS_Bus_Init` as the clock. Nothing calls `STS_Delay_ms`, and it is not part of the porting contract.
 
-They are, however, the natural basis for one. The on-target suite in `Hardware_Tests/` performs roughly fifty delay and tick operations against the STM32 HAL directly, and that is effectively the only thing tying the suite to this MCU: apart from a single diagnostic line that prints a HAL error code, it otherwise talks only to the driver API. Routing those calls through the two hooks would let a new port reuse the integration tests and the instrumented stress runner as-is instead of rewriting them. That work is not done yet and is tracked on the roadmap.
+Both could serve the on-target tests. The on-target suite in `Hardware_Tests/` performs roughly fifty delay and tick operations against the STM32 HAL directly, and that is effectively the only thing tying the suite to this MCU: apart from a single diagnostic line that prints a HAL error code, it otherwise talks only to the driver API. Routing those calls through the two hooks would let a new port reuse the integration tests and the instrumented stress runner as-is instead of rewriting them. That work is not done yet and is tracked on the roadmap.
 
 ## Buffer ownership and lifetime
 
@@ -64,7 +81,7 @@ The bus handle owns both buffers: `tx_buf` and `rx_buf`, each `128` bytes (`STS_
 
 **Current integration limitation:** commands that skip `receive` leave the STM32 port's RX operation armed until an interrupt or the next transmit aborts it, so the bus must remain alive during that interval.
 
-`sts_bus_t` is self-contained, so it can be a static or stack object with no further setup.
+`sts_bus_t` is self-contained, so it can be a static or stack object with no further setup. It takes 364 bytes on a 32-bit Arm MCU.
 
 ## Receive length and timeout behaviour
 
@@ -122,15 +139,15 @@ Return these from the callbacks. The right-hand column is what the engine does w
 | `STS_ERR_TIMEOUT` | No response within `timeout_ms` | A read retries if attempts remain; a write returns it |
 | `STS_ERR_NULL_PTR` | `bus` or `data` was `NULL` | Returned at once: the fault is a caller bug |
 
-Codes the port should **not** invent: `STS_ERR_HARDWARE`, `STS_ERR_CHECKSUM`, `STS_ERR_MALFORMED`, and `STS_ERR_ID_MISMATCH` are produced by the protocol layer from packet content. A transport that returns them would misreport a wiring fault as a servo fault.
+Codes the port should **not** invent: `STS_ERR_HARDWARE`, `STS_ERR_CHECKSUM`, `STS_ERR_MALFORMED`, and `STS_ERR_ID_MISMATCH` are produced by the protocol layer from packet content. A transport that returns them would misreport a wiring fault as a servo fault. `STS_ERR_CLOCK` is the engine's own: it tells the caller that a write was not sent.
 
-Any result other than `STS_OK` or `STS_ERR_HARDWARE` on the final attempt increments `bus->hard_failures`. Keeping the mapping accurate is what makes the reliability counters meaningful.
+Any result other than `STS_OK` or `STS_ERR_HARDWARE` on the final attempt increments `bus->hard_failures`. A write refused with `STS_ERR_CLOCK` was never attempted and raises no counter, so a stopped clock shows only in the return codes. Keeping the mapping accurate is what makes the reliability counters meaningful.
 
 ## Thread safety and bus synchronisation
 
 The command engine is not thread-safe. Its two entry points, `sts_execute_command` (writes) and `sts_execute_read` (reads and ping), share `tx_buf` and `rx_buf` across all servos on a bus with no locking, so two concurrent transactions on one bus will corrupt each other. The parser being stateless does not change this; the buffers are the shared resource.
 
-For an RTOS port, take a per-bus mutex in both entry points and hold it for the whole call. A read's retries and the bus counter updates must not interleave with another task's transaction, so locking around a single attempt is not enough.
+For an RTOS port, take a per-bus mutex in both entry points and hold it for the whole call. A read's retries and the bus counter updates must not interleave with another task's transaction, so locking around a single attempt is not enough. A write that has to wait for the gap does so inside that call, so it can hold the mutex for up to 2 ms longer, or, if the clock has stopped, until the wait gives up (see [The clock](#the-clock)).
 
 The STM32 port additionally keeps its UART state in file-scope statics, so it supports exactly one bus instance. A port supporting several buses must move that state into a per-bus context reached through `port_handle`.
 
@@ -139,7 +156,8 @@ The STM32 port additionally keeps its UART state in file-scope statics, so it su
 1. **Configure the UART**: 1 Mbaud, 8 data bits, no parity, 1 stop bit. Confirm the baud rate error at your clock is within tolerance before suspecting the driver.
 2. **Implement `transmit` and `receive`.** Start with the simplest blocking implementation; correctness first, DMA later.
 3. **Implement `flush_rx`** if your peripheral latches error flags that survive an aborted read. It is called before each read retry and after an unexpected response length.
-4. **Wire up the bus** as shown above, with `max_read_retries = 0` initially so failures surface immediately rather than being masked by retries.
-5. **Ping a known ID.** `STS_servo_ping` is the smallest complete transaction: it exercises framing, transmit, both receive stages, and parsing. Treat only `STS_OK` or `STS_ERR_HARDWARE` as a confirmed response from that servo; `STS_ERR_HARDWARE` still counts, because the servo answered and merely reported an internal fault.
-6. **Scan for the servo** with `STS_Bus_Scan` if the ID is unknown. It pings each ID in a range once and stops at the first `STS_OK` or `STS_ERR_HARDWARE`. A ping is a read, so it is retried up to `max_read_retries` times, and the callback receives each ID's final result. With 0, a noise burst on the only reply hides that servo; with 1, as the example app uses, every absent ID costs two receive timeouts. No other result counts as a hit. Log each ping through the callback during bring-up.
-7. **Run the integration suite** (`STS_RunIntegrationTests`) once single transactions work, then a stress campaign. Note that the suite currently calls the STM32 HAL for its timing, so reusing it on another MCU means substituting those calls first. Watch `total_retries` and `hard_failures` rather than only the pass and fail counts: a port that works but retries constantly is a port with a marginal turnaround.
+4. **Supply the clock.** Check that it advances by 1 every millisecond; see [The clock](#the-clock).
+5. **Wire up the bus** as shown above, with `max_read_retries = 0` initially so failures surface immediately rather than being masked by retries.
+6. **Ping a known ID.** `STS_servo_ping` is the smallest complete transaction: it exercises framing, transmit, both receive stages, and parsing. Treat only `STS_OK` or `STS_ERR_HARDWARE` as a confirmed response from that servo; `STS_ERR_HARDWARE` still counts, because the servo answered and merely reported an internal fault.
+7. **Scan for the servo** with `STS_Bus_Scan` if the ID is unknown. It pings each ID in a range once and stops at the first `STS_OK` or `STS_ERR_HARDWARE`. A ping is a read, so it is retried up to `max_read_retries` times, and the callback receives each ID's final result. With 0, a noise burst on the only reply hides that servo; with 1, as the example app uses, every absent ID costs two receive timeouts. No other result counts as a hit. Log each ping through the callback during bring-up.
+8. **Run the integration suite** (`STS_RunIntegrationTests`) once single transactions work, then a stress campaign. Note that the suite currently calls the STM32 HAL for its timing, so reusing it on another MCU means substituting those calls first. Watch `total_retries` and `hard_failures` rather than only the pass and fail counts: a port that works but retries constantly is a port with a marginal turnaround.

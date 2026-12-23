@@ -43,7 +43,7 @@ void AppMain(void) {
 static sts_bus_t servo_bus = {0};
 static sts_servo_t servo_1 = {0};
 
-  STS_Bus_Init(&servo_bus, &huart2, STM32_UART_Transmit, STM32_UART_Receive);
+  STS_Bus_Init(&servo_bus, &huart2, STM32_UART_Transmit, STM32_UART_Receive, STS_GetTick_ms);
   servo_bus.flush_rx    = STM32_UART_FlushRx;
   servo_bus.max_read_retries = 1U;  /* one retry per ping, so one corrupted or lost reply does not hide the servo */
   STM32_UART_SetHalfDuplex(&huart2, 1);  /* 1 = direct wiring (half-duplex), 0 = Waveshare adapter */

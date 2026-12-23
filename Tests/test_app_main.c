@@ -58,6 +58,7 @@ static uint32_t      stress_calls;
 static uint8_t       stress_id;
 static uint8_t       stress_retries;
 static uint32_t      stress_runs;
+static sts_hal_get_tick_t stress_clock;
 
 /* --- Fakes --- */
 
@@ -110,6 +111,10 @@ sts_result_t STM32_UART_FlushRx(sts_bus_t *bus) {
     return mock_script_flush(&b);
 }
 
+uint32_t STS_GetTick_ms(void) {
+    return mock_get_tick();
+}
+
 void STM32_UART_SetHalfDuplex(void *huart, uint8_t enabled) {
     (void)huart;
     half_duplex = enabled;
@@ -120,6 +125,7 @@ void STS_RunStressTest(sts_servo_t *servo, uint32_t iterations) {
     stress_id      = servo->id;
     stress_retries = servo->bus->max_read_retries;
     stress_runs    = iterations;
+    stress_clock   = servo->bus->get_tick_ms;
 }
 
 /* --- Helpers --- */
@@ -139,6 +145,7 @@ void setUp(void) {
     half_duplex = 0xFFU;
     stress_calls = stress_runs = 0U;
     stress_id = stress_retries = 0xFFU;
+    stress_clock = NULL;
     simulate_servo_response(APP_SERVO_ID, STS_STATUS_OK, NULL, 0U, ack_servo);
     simulate_servo_response(APP_SERVO_ID, STS_STATUS_OK, NULL, 0U, ack_write);
     simulate_servo_response(APP_FIRST_ID, STS_STATUS_OK, NULL, 0U, ack_bad_1);
@@ -192,6 +199,7 @@ static void expect_started(uint32_t torque_tx) {
     TEST_ASSERT_EQUAL_UINT8(APP_SERVO_ID, stress_id);
     TEST_ASSERT_EQUAL_UINT8(APP_RUN_RETRIES, stress_retries);
     TEST_ASSERT_EQUAL_UINT32(APP_STRESS_RUNS, stress_runs);
+    TEST_ASSERT_TRUE_MESSAGE(stress_clock == STS_GetTick_ms, "the bus must use the port's clock");
     TEST_ASSERT_EQUAL_UINT8(1U, half_duplex);
 }
 

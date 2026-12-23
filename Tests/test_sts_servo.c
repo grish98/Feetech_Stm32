@@ -188,8 +188,9 @@ void setUp(void) {
     memset(&test_bus, 0, sizeof(test_bus));
     memset(&test_servo, 0, sizeof(test_servo));
     memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    mock_clock = (mock_clock_t){ .step = 1U };
 
-    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
     (void)STS_Servo_Init(&test_servo, &test_bus, TEST_VALID_ID);
 }
 void tearDown(void) {
@@ -198,18 +199,19 @@ void tearDown(void) {
 
 void test_STS_Bus_Init_Success(void) {
     sts_bus_t bus = {0};
-    sts_result_t res = STS_Bus_Init(&bus, &dummy_uart_port, mock_tx, mock_rx);
+    sts_result_t res = STS_Bus_Init(&bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
     
     TEST_ASSERT_EQUAL(STS_OK, res);
     TEST_ASSERT_EQUAL_PTR(&dummy_uart_port, bus.port_handle);
     TEST_ASSERT_EQUAL_PTR(mock_tx, bus.transmit);
     TEST_ASSERT_EQUAL_PTR(mock_rx, bus.receive);
+    TEST_ASSERT_TRUE(bus.get_tick_ms == mock_get_tick);
     TEST_ASSERT_NOT_NULL(bus.transmit);
     TEST_ASSERT_NOT_NULL(bus.receive);
 }
 
 void test_init_fails_with_null_bus(void) {
-    TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Bus_Init(NULL, &dummy_uart_port, mock_tx, mock_rx));
+    TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Bus_Init(NULL, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick));
 }
 
 void test_STS_Bus_Init_Null_TX(void) {
@@ -219,7 +221,7 @@ void test_STS_Bus_Init_Null_TX(void) {
     sts_bus_t snapshot;
     memcpy(&snapshot, &bus, sizeof(sts_bus_t));
 
-    TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Bus_Init(&bus, &dummy_uart_port, NULL, mock_rx));
+    TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Bus_Init(&bus, &dummy_uart_port, NULL, mock_rx, mock_get_tick));
     TEST_ASSERT_STRUCT_UNCHANGED(&snapshot, &bus, sts_bus_t);
 }
 
@@ -230,7 +232,7 @@ void test_STS_Bus_Init_Null_RX(void) {
     sts_bus_t snapshot;
     memcpy(&snapshot, &bus, sizeof(sts_bus_t));
 
-    TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Bus_Init(&bus, &dummy_uart_port, mock_tx, NULL));
+    TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Bus_Init(&bus, &dummy_uart_port, mock_tx, NULL, mock_get_tick));
     TEST_ASSERT_STRUCT_UNCHANGED(&snapshot, &bus, sts_bus_t);
 }
 
@@ -256,7 +258,7 @@ void test_STS_Bus_RX_Null_Bus(void) {
 
 void test_STS_Bus_Init_Null_Port(void) {
     sts_bus_t bus = {0};
-    sts_result_t res = STS_Bus_Init(&bus, NULL, mock_tx, mock_rx);
+    sts_result_t res = STS_Bus_Init(&bus, NULL, mock_tx, mock_rx, mock_get_tick);
     /*Allows Null Port Handle*/
     TEST_ASSERT_EQUAL(STS_OK, res);
     TEST_ASSERT_EQUAL_PTR(NULL, bus.port_handle);
@@ -264,7 +266,7 @@ void test_STS_Bus_Init_Null_Port(void) {
 
 void test_STS_Bus_Transmit_Null_Port(void) {
     sts_bus_t bus = {0};
-    (void)STS_Bus_Init(&bus, NULL, mock_tx_bare_metal, mock_rx); 
+    (void)STS_Bus_Init(&bus, NULL, mock_tx_bare_metal, mock_rx, mock_get_tick);
 
     const uint8_t tx_data[] = { TEST_DATA_BYTE };
     dummy_uart_port.tx_call_count = RESET_CALL_COUNT;
@@ -281,7 +283,7 @@ void test_STS_Bus_Init_Overwrites_Invalid(void) {
     bus.transmit    = MOCK_GARBAGE_PTR_B;
     bus.receive     = MOCK_GARBAGE_PTR_C;
 
-    sts_result_t res = STS_Bus_Init(&bus, &dummy_uart_port, mock_tx, mock_rx);
+    sts_result_t res = STS_Bus_Init(&bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
 
     TEST_ASSERT_EQUAL(STS_OK, res);
     TEST_ASSERT_EQUAL_PTR(&dummy_uart_port, bus.port_handle);
@@ -295,8 +297,8 @@ void test_STS_Bus_Reinitialisation(void) {
     mock_uart_t mock_uart_1 = {0};
     mock_uart_t mock_uart_2 = {0};
 
-    (void)STS_Bus_Init(&bus, &mock_uart_1, mock_tx, mock_rx);
-    sts_result_t res = STS_Bus_Init(&bus, &mock_uart_2, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&bus, &mock_uart_1, mock_tx, mock_rx, mock_get_tick);
+    sts_result_t res = STS_Bus_Init(&bus, &mock_uart_2, mock_tx, mock_rx, mock_get_tick);
 
     TEST_ASSERT_EQUAL(STS_OK, res);
     TEST_ASSERT_EQUAL_PTR(&mock_uart_2, bus.port_handle);
@@ -422,7 +424,7 @@ void test_STS_Bus_Transmit_Null_Function_Pointer_Guarded(void) {
 void test_STS_Servo_Init_Success(void) {
     sts_servo_t servo = {0};
 
-    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
     sts_result_t res = STS_Servo_Init(&servo, &test_bus, TEST_VALID_ID);
 
     TEST_ASSERT_EQUAL(STS_OK, res);
@@ -438,6 +440,17 @@ void test_STS_Servo_Init_Null_Servo(void) {
 void test_STS_Servo_Init_Null_Bus(void) {
     sts_servo_t servo = {0};
     TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Servo_Init(&servo, NULL, TEST_VALID_ID));
+}
+
+/* A bus filled in by hand can lack a function. */
+void test_STS_Servo_Init_Rejects_Bus_Without_Transmit_Or_Receive(void) {
+    sts_servo_t servo = {0};
+    test_bus.transmit = NULL;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Servo_Init(&servo, &test_bus, TEST_VALID_ID));
+    test_bus.transmit = mock_tx;
+    test_bus.receive  = NULL;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Servo_Init(&servo, &test_bus, TEST_VALID_ID));
+    TEST_ASSERT_NULL(servo.bus);
 }
 
 void test_STS_Servo_Init_BroadcastSync_ID_Rejected(void) {
@@ -464,7 +477,7 @@ void test_STS_Servo_Init_MaxID_Accepted(void) {
 
 void test_STS_Servo_Init_Clears_Handle_State(void) {
     sts_servo_t servo = {0};
-    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
 
     servo.bus = MOCK_GARBAGE_PTR_A;
     servo.id = TEST_DATA_BYTE;
@@ -481,7 +494,7 @@ void test_STS_Servo_Init_Atomic_Failure(void) {
     sts_servo_t servo = {0};
     sts_servo_t servo_snapshot = {0}; 
 
-    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
     (void)STS_Servo_Init(&servo, &test_bus, TEST_VALID_ID);
     
     servo.is_online = STS_ONLINE; 
@@ -500,7 +513,7 @@ void test_STS_Servo_Init_Rejects_Id_Wider_Than_8_Bits(void) {
     sts_servo_t servo = {0};
     sts_servo_t servo_snapshot = {0};
 
-    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
     (void)STS_Servo_Init(&servo, &test_bus, TEST_VALID_ID);
     servo.is_online = STS_ONLINE;
     memcpy(&servo_snapshot, &servo, sizeof(sts_servo_t));
@@ -514,7 +527,7 @@ void test_STS_Servo_Init_Rejects_Id_Wider_Than_8_Bits(void) {
 
 void test_STS_Servo_Init_Reset_Online_Status(void) {
     sts_servo_t servo = {0};
-    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, mock_tx, mock_rx, mock_get_tick);
 
     (void)STS_Servo_Init(&servo, &test_bus, TEST_VALID_ID);
     servo.is_online = STS_ONLINE; 
@@ -528,8 +541,8 @@ void test_STS_Servo_Init_Multi_Bus_Link(void) {
     sts_bus_t bus_a = {0}, bus_b = {0};
     sts_servo_t servo_a = {0}, servo_b = {0};
     
-    (void)STS_Bus_Init(&bus_a, MOCK_PORT_HANDLE_A, mock_tx, mock_rx);
-    (void)STS_Bus_Init(&bus_b, MOCK_PORT_HANDLE_B, mock_tx, mock_rx);
+    (void)STS_Bus_Init(&bus_a, MOCK_PORT_HANDLE_A, mock_tx, mock_rx, mock_get_tick);
+    (void)STS_Bus_Init(&bus_b, MOCK_PORT_HANDLE_B, mock_tx, mock_rx, mock_get_tick);
 
     (void)STS_Servo_Init(&servo_a, &bus_a, TEST_VALID_ID);
     (void)STS_Servo_Init(&servo_b, &bus_b, TEST_ALT_ID);
@@ -902,7 +915,7 @@ void test_STS_Read_Reply_Written_During_Transmit_Survives(void) {
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, payload, PAYLOAD_LEN_2_BYTES, reply);
     early_reply = reply;
     early_reply_len = (uint16_t)sizeof(reply);
-    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, early_reply_tx, early_reply_rx);
+    (void)STS_Bus_Init(&test_bus, &dummy_uart_port, early_reply_tx, early_reply_rx, mock_get_tick);
 
     uint16_t value = 0U;
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_Read16(&test_servo, STS_REG_PRESENT_POSITION, &value));
@@ -2178,7 +2191,7 @@ static void record_fail(const char *reason) {
 static void use_script(const mock_step_t *steps, uint16_t step_count) {
     simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, script_ack);
     mock_script_reset(&script, steps, step_count);
-    (void)STS_Bus_Init(&test_bus, &script, mock_script_tx, mock_script_rx);
+    (void)STS_Bus_Init(&test_bus, &script, mock_script_tx, mock_script_rx, mock_get_tick);
     test_bus.flush_rx = mock_script_flush;
     script_fail_count = 0U;
     script_fail_reason = NULL;
@@ -3297,7 +3310,7 @@ static void use_len_bus(const mock_step_t *steps, uint16_t step_count, uint8_t r
     len_mismatch[IDX_LENGTH_BYTE] = LEN_MISMATCH_BYTE;
 
     mock_script_reset(&script, steps, step_count);
-    (void)STS_Bus_Init(&len_bus.bus, &script, mock_script_tx, mock_script_rx);
+    (void)STS_Bus_Init(&len_bus.bus, &script, mock_script_tx, mock_script_rx, mock_get_tick);
     len_bus.bus.flush_rx           = mock_script_flush;
     len_bus.bus.max_read_retries   = read_retries;
     len_bus.bus.total_transactions = TEST_SEED_TRANSACTIONS;
@@ -4782,4 +4795,555 @@ void test_STS_SetTorqueLimitVerified_Caller_Error_Not_Resent(void) {
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueLimitVerified(&len_servo, VW_LIMIT));
     assert_vw_traffic("WR", vw_id10, STS_REG_TORQUE_LIMIT);
+}
+
+/* ==========================================================================
+ * GAP AFTER A MOTION WRITE
+ * The servo can drop a goal, speed or acceleration write that another write follows at once, although it
+ * acknowledges it. The driver keeps a gap after every write to 0x29-0x2F.
+ * ========================================================================== */
+
+#define GAP_TICKS                   2U   /* Required: 1 to 2 ms, above the 0.67 ms at which writes were still lost */
+#define GAP_MAX_TX                  8U
+#define GAP_SLOW_RX_MS              5U
+#define GAP_READS_PER_TICK          40000U    /* One read every 25 ns */
+#define GAP_POSITION                2048U
+#define GAP_SPEED                   1000U
+#define GAP_ID_A                    1U
+#define GAP_ID_B                    2U     /* Shares a byte of the ID maps with ID 1 */
+#define GAP_ID_C                    129U   /* Same low seven bits as ID 1 */
+
+static uint32_t gap_tx_tick[GAP_MAX_TX];    /* Last clock value the driver had read when it transmitted */
+static uint32_t gap_end_tick[GAP_MAX_TX];   /* Clock when that transaction was over */
+static uint32_t gap_rx_ms;                  /* Clock time each receive takes */
+
+/* Logs the packet. Past the scripted steps, the addressed servo sends a valid reply. */
+static sts_result_t gap_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
+    static const uint8_t zeros[STS_DATA_LEN_16BIT] = {0U, 0U};
+    uint32_t i = script.tx_count;
+    TEST_ASSERT_LESS_THAN_UINT32(GAP_MAX_TX, i);
+    gap_tx_tick[i]  = mock_clock.last;
+    gap_end_tick[i] = mock_clock.now;
+
+    sts_result_t res = mock_script_tx(bus, data, len);
+    if (i >= script.step_count && data[STS_IDX_ID] < STS_ID_BROADCAST_SYNC) {
+        uint16_t n = (data[STS_IDX_INSTRUCTION] == VW_INST_READ) ? data[VW_IDX_VALUE] : 0U;
+        simulate_servo_response(data[STS_IDX_ID], STS_STATUS_OK, zeros, n, script.queue);
+        script.queue_len = (uint16_t)(EXPECTED_WRITE_ACK_LEN + n);
+    }
+    return res;
+}
+
+/* The reply takes time after the packet is out, and the write returns only then. */
+static sts_result_t gap_rx(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout_ms) {
+    mock_clock.now += gap_rx_ms;
+    gap_end_tick[script.tx_count - 1U] = mock_clock.now;
+    return mock_script_rx(bus, data, len, timeout_ms);
+}
+
+/* Fresh bus with a running clock and no gap due; len_servo is ID 10, no read retries. */
+static void use_gap_bus(void) {
+    use_rt_bus(NULL, 0U, 0U);
+    len_bus.bus.transmit = gap_tx;
+    len_bus.bus.receive  = gap_rx;
+    memset(gap_tx_tick, 0, sizeof(gap_tx_tick));
+    memset(gap_end_tick, 0, sizeof(gap_end_tick));
+    gap_rx_ms  = 0U;
+    mock_clock = (mock_clock_t){ .now = 100U, .step = 1U };
+}
+
+static void stop_clock(void) {
+    mock_clock.step = 0U;
+}
+
+static sts_servo_t gap_servo(uint8_t id) {
+    sts_servo_t servo = { .bus = &len_bus.bus, .id = id, .is_online = STS_OFFLINE };
+    return servo;
+}
+
+static void assert_gap_sent(uint32_t count, const char *msg) {
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(count, script.tx_count, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_TRANSACTIONS + count, len_bus.bus.total_transactions, msg);
+}
+
+void test_STS_Bus_Init_Null_Clock(void) {
+    sts_bus_t bus = {0};
+    bus.port_handle = MOCK_GARBAGE_PTR_A;
+    sts_bus_t snapshot;
+    memcpy(&snapshot, &bus, sizeof(sts_bus_t));
+
+    TEST_ASSERT_EQUAL(STS_ERR_NULL_PTR, STS_Bus_Init(&bus, &dummy_uart_port, mock_tx, mock_rx, NULL));
+    TEST_ASSERT_STRUCT_UNCHANGED(&snapshot, &bus, sts_bus_t);
+}
+
+/* A bus filled in by hand, without its clock, is refused like one without its transmit function. */
+void test_STS_Bus_Without_Clock_Is_Rejected(void) {
+    use_gap_bus();
+    len_bus.bus.get_tick_ms = NULL;
+    sts_servo_t servo = {0};
+    uint8_t found = TEST_SENTINEL_GARBAGE_U8;
+
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Servo_Init(&servo, &len_bus.bus, TEST_VALID_ID));
+    TEST_ASSERT_NULL(servo.bus);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Bus_Scan(&len_bus.bus, 1U, 2U, NULL, NULL, &found));
+    TEST_ASSERT_EQUAL_UINT8(TEST_SENTINEL_GARBAGE_U8, found);
+    assert_gap_sent(0U, "nothing sent");
+}
+
+/* Acceleration, a goal, a newer goal and torque on, called with nothing between them. */
+void test_STS_Gap_Back_To_Back_Writes_Are_Spaced(void) {
+    use_gap_bus();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetAcceleration(&len_servo, 50U));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION + 1U));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+
+    assert_gap_sent(4U, "each write goes out once");
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[1] + GAP_TICKS, gap_tx_tick[2]);
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[2] + GAP_TICKS, gap_tx_tick[3]);
+}
+
+/* A millisecond clock can tick right after the write: one tick may be no time at all, two are at least 1 ms. */
+void test_STS_Gap_One_Tick_Is_Not_Enough(void) {
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+    mock_clock.now += GAP_TICKS - 1U;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    mock_clock.now += 1U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    assert_gap_sent(2U, "sent once the gap is over");
+}
+
+/* The clock can tick while the driver stores the time of the write: that must not shorten the gap of the servo just
+ * written, nor that of one that moved earlier in the same tick. */
+void test_STS_Gap_Not_Shortened_By_A_Tick_While_It_Starts(void) {
+    sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
+    sts_servo_t *const moved[] = {&len_servo, &all};
+    sts_servo_t earlier = gap_servo(GAP_ID_A);
+    for (size_t i = 0U; i < 2U; i++) {
+        use_gap_bus();
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&earlier, GAP_SPEED, STS_DIR_CCW));
+        mock_clock.now = gap_end_tick[0];
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(moved[i], GAP_SPEED, STS_DIR_CCW));
+        stop_clock();
+        mock_clock.now = gap_end_tick[1] + GAP_TICKS - 1U;
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&earlier, VW_TORQUE_ON));
+    }
+}
+
+/* Shows each value for GAP_READS_PER_TICK reads; use with the mock clock stopped. */
+static uint32_t gap_fast_processor_clock(void) {
+    uint32_t now = mock_get_tick();
+    if (mock_clock.reads % GAP_READS_PER_TICK == 0U) {
+        mock_clock.now++;
+    }
+    return now;
+}
+
+/* A fast processor reads the clock many times per tick: the wait must not give up on it, for torque off either. */
+void test_STS_Gap_Kept_On_A_Fast_Processor(void) {
+    const uint8_t torque[] = {VW_TORQUE_ON, VW_TORQUE_OFF};
+    for (size_t i = 0U; i < sizeof(torque); i++) {
+        use_gap_bus();
+        stop_clock();
+        len_bus.bus.get_tick_ms = gap_fast_processor_clock;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, torque[i]));
+        TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
+    }
+}
+
+/* The gap runs from when the earlier write returned, so a slow reply does not use it up. */
+void test_STS_Gap_Counts_From_The_End_Of_The_Earlier_Write(void) {
+    use_gap_bus();
+    gap_rx_ms = GAP_SLOW_RX_MS;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
+}
+
+/* With the clock stopped, a write inside a gap is refused and any other goes out: shows which writes start a gap.
+ * The data is all ones: in a signed byte that is -1, the driver's mark for "not written". */
+void test_STS_Gap_Starts_Only_After_A_Motion_Register(void) {
+    const struct { uint8_t reg; uint8_t bytes; sts_result_t next; const char *msg; } cases[] = {
+        { STS_REG_ACCELERATION,  1U, STS_ERR_CLOCK, "acceleration" },
+        { STS_REG_GOAL_POSITION, 2U, STS_ERR_CLOCK, "goal position" },
+        { STS_REG_GOAL_PWM,      2U, STS_ERR_CLOCK, "goal PWM" },
+        { STS_REG_GOAL_SPEED,    2U, STS_ERR_CLOCK, "goal speed" },
+        { 0x2FU,                 1U, STS_ERR_CLOCK, "last motion byte" },
+        { STS_REG_TORQUE_ENABLE, 2U, STS_ERR_CLOCK, "16-bit write reaching acceleration" },
+        { STS_REG_TORQUE_ENABLE, 1U, STS_OK,        "torque enable" },
+        { STS_REG_TORQUE_LIMIT,  2U, STS_OK,        "torque limit" },
+        { STS_REG_OPERATION_MODE, 1U, STS_OK,       "mode" },
+        { STS_REG_LOCK,          1U, STS_OK,        "EEPROM lock" },
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        use_gap_bus();
+        stop_clock();
+        sts_result_t first = (cases[i].bytes == 1U) ? STS_Write8(&len_servo, cases[i].reg, 0xFFU)
+                                                    : STS_Write16(&len_servo, cases[i].reg, 0xFFFFU);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, first, cases[i].msg);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(cases[i].next, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON), cases[i].msg);
+    }
+}
+
+/* A goal whose transaction goes as the step says, then a speed at once. */
+static void check_gap_after(mock_step_t step, sts_result_t result, const char *msg) {
+    script.steps      = &step;
+    script.step_count = 1U;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(result, STS_SetTargetPosition(&len_servo, GAP_POSITION), msg);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW), msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1], msg);
+}
+
+/* The servo may have got the write whatever the result, so every failure and a fault flag start the gap too. */
+void test_STS_Gap_Starts_Whatever_The_Write_Returned(void) {
+    for (uint32_t c = 0U; c < RT_CLASS_COUNT; c++) {
+        use_gap_bus();
+        check_gap_after(rt_failing_step((rt_class_t)c, rt_ack, EXPECTED_WRITE_ACK_LEN), rt_classes[c].code, rt_classes[c].name);
+    }
+    use_gap_bus();
+    check_gap_after((mock_step_t){rt_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, STS_ERR_HARDWARE, "fault flag");
+}
+
+/* Only the servo that got the motion write is held back, for IDs across the whole range. */
+void test_STS_Gap_Holds_Back_Only_The_Same_Servo(void) {
+    const uint8_t ids[] = {0U, GAP_ID_A, GAP_ID_B, 7U, 8U, GAP_ID_C, TEST_MAX_ID};
+    for (size_t m = 0U; m < sizeof(ids); m++) {
+        use_gap_bus();
+        stop_clock();
+        sts_servo_t moved = gap_servo(ids[m]);
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&moved, GAP_POSITION));
+        for (size_t o = 0U; o < sizeof(ids); o++) {
+            sts_servo_t other = gap_servo(ids[o]);
+            TEST_ASSERT_EQUAL_INT((o == m) ? STS_ERR_CLOCK : STS_OK, STS_SetTorqueEnable(&other, VW_TORQUE_ON));
+        }
+    }
+}
+
+/* Two servos moved one tick apart, then the first again: each waits for its own last write, also at the clock wrap. */
+void test_STS_Gap_Runs_From_The_Servos_Own_Write(void) {
+    const uint32_t starts[] = {100U, UINT32_MAX - 1U, UINT32_MAX};
+    sts_servo_t a = gap_servo(GAP_ID_A);
+    sts_servo_t b = gap_servo(GAP_ID_B);
+    for (size_t i = 0U; i < sizeof(starts) / sizeof(starts[0]); i++) {
+        use_gap_bus();
+        stop_clock();
+        mock_clock.now = starts[i];
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
+        mock_clock.now += GAP_TICKS - 1U;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&b, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
+        mock_clock.now += 1U;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&b, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
+    }
+}
+
+/* Three servos moved 0 to 3 ticks apart, in every combination: each is held back for 2 ticks from its own write, and a
+ * broadcast for 2 ticks from the last one. */
+void test_STS_Gap_Three_Servos_Any_Ticks_Apart(void) {
+    const uint8_t ids[3] = {TEST_MAX_ID, TEST_MIN_ID, GAP_ID_C};
+    for (uint32_t pattern = 0U; pattern < 64U; pattern++) {
+        const uint32_t pause[3] = {pattern % 4U, (pattern / 4U) % 4U, pattern / 16U};
+        uint32_t moved_at[3];
+        use_gap_bus();
+        stop_clock();
+        for (size_t i = 0U; i < 3U; i++) {
+            sts_servo_t servo = gap_servo(ids[i]);
+            TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&servo, GAP_POSITION));
+            moved_at[i] = mock_clock.now;
+            mock_clock.now += pause[i];
+        }
+        for (size_t i = 0U; i < 3U; i++) {
+            sts_servo_t servo = gap_servo(ids[i]);
+            sts_result_t expected = (mock_clock.now - moved_at[i] < GAP_TICKS) ? STS_ERR_CLOCK : STS_OK;
+            TEST_ASSERT_EQUAL_INT(expected, STS_SetTorqueEnable(&servo, VW_TORQUE_ON));
+        }
+        sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
+        TEST_ASSERT_EQUAL_INT((pause[2] < GAP_TICKS) ? STS_ERR_CLOCK : STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+    }
+}
+
+/* Two servos that moved one tick apart, then a pause: neither is held back because a third one just moved. */
+void test_STS_Gap_Ignores_An_Old_Motion_Write(void) {
+    const uint32_t idle_ms[] = {GAP_TICKS, 256U, 257U, 65536U};
+    sts_servo_t a = gap_servo(TEST_MAX_ID);
+    sts_servo_t b = gap_servo(TEST_MIN_ID);
+    sts_servo_t c = gap_servo(GAP_ID_C);
+    for (size_t i = 0U; i < sizeof(idle_ms) / sizeof(idle_ms[0]); i++) {
+        use_gap_bus();
+        stop_clock();
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
+        mock_clock.now += 1U;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&b, GAP_POSITION));
+        mock_clock.now += idle_ms[i];
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&c, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&b, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&c, VW_TORQUE_ON));
+    }
+}
+
+/* The gap belongs to the servo, so a handle made after the write does not start without it. */
+void test_STS_Gap_Shared_By_Handles_With_One_Id(void) {
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    sts_servo_t second = {0};
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Servo_Init(&second, &len_bus.bus, TEST_VALID_ID));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&second, VW_TORQUE_ON));
+}
+
+/* A broadcast reaches every servo, so it starts every servo's gap and waits for any of them. From clock 0, which an
+ * RTOS tick shows before the scheduler starts and which a fresh bus holds as well. */
+void test_STS_Gap_Broadcast_Counts_For_Every_Servo(void) {
+    use_gap_bus();
+    stop_clock();
+    mock_clock.now = 0U;
+    sts_servo_t all   = gap_servo(STS_ID_BROADCAST_SYNC);
+    sts_servo_t first = gap_servo(TEST_MIN_ID);
+    sts_servo_t last  = gap_servo(TEST_MAX_ID);
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&all, GAP_SPEED, STS_DIR_CCW));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPosition(&all, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&first, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&last, VW_TORQUE_ON));
+    mock_clock.now += GAP_TICKS;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&first, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&last, VW_TORQUE_ON));
+
+    sts_servo_t *const moved[] = {&first, &last};
+    for (size_t i = 0U; i < 2U; i++) {
+        use_gap_bus();
+        stop_clock();
+        mock_clock.now = 0U;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(moved[i], GAP_POSITION));
+        mock_clock.now += GAP_TICKS - 1U;
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+        mock_clock.now += 1U;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+    }
+}
+
+void test_STS_Gap_Broadcast_Holds_Back_Every_Id(void) {
+    sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
+    for (uint32_t id = TEST_MIN_ID; id <= TEST_MAX_ID; id++) {
+        sts_servo_t one = gap_servo((uint8_t)id);
+        use_gap_bus();
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&all, GAP_SPEED, STS_DIR_CCW));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&one, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
+    }
+}
+
+/* After two servos moved one tick apart, a broadcast waits for the later one, also where the clock wraps between. */
+void test_STS_Gap_Broadcast_Waits_For_The_Last_Motion_Write(void) {
+    const uint32_t starts[] = {100U, UINT32_MAX};
+    sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
+    sts_servo_t a   = gap_servo(GAP_ID_A);
+    sts_servo_t b   = gap_servo(GAP_ID_B);
+    for (size_t i = 0U; i < sizeof(starts) / sizeof(starts[0]); i++) {
+        use_gap_bus();
+        stop_clock();
+        mock_clock.now = starts[i];
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
+        mock_clock.now += GAP_TICKS - 1U;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&b, GAP_POSITION));
+        mock_clock.now += GAP_TICKS - 1U;
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+        mock_clock.now += 1U;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+    }
+}
+
+/* Reads were never seen to lose a write: they go out at once, and they neither start nor end a gap. */
+void test_STS_Gap_Does_Not_Apply_To_Reads(void) {
+    use_gap_bus();
+    stop_clock();
+    uint16_t position = 0U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_GetPresentPosition(&len_servo, &position));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_GetPresentPosition(&len_servo, &position));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_servo_ping(&len_servo));
+    assert_gap_sent(4U, "reads are not held back");
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+
+    const mock_step_t steps[] = {{rt_ack, EXPECTED_WRITE_ACK_LEN, STS_OK}, {rt_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK},
+                                 rt_failing_step(RT_CHECKSUM, rt_ack, EXPECTED_WRITE_ACK_LEN)};
+    use_gap_bus();
+    stop_clock();
+    script.steps      = steps;
+    script.step_count = 3U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_servo_ping(&len_servo));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CHECKSUM, STS_servo_ping(&len_servo));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    assert_gap_sent(3U, "a ping that fails does not end the gap");
+}
+
+/* A clock about to wrap neither ends the gap early nor keeps it open. */
+void test_STS_Gap_Survives_Clock_Wrap(void) {
+    for (uint32_t before = 0U; before < GAP_TICKS; before++) {
+        use_gap_bus();
+        stop_clock();
+        mock_clock.now = UINT32_MAX - before;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+        mock_clock.now += GAP_TICKS;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    }
+}
+
+/* A machine left powered for more than 2^31 ms (25 days) between two writes. */
+void test_STS_Gap_Is_Over_After_A_Long_Idle_Time(void) {
+    use_gap_bus();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    mock_clock.now += 0x90000000U;
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+}
+
+/* A clock that is not running, such as an RTOS tick before the scheduler starts: a clear error, and no endless wait. */
+void test_STS_Gap_Stopped_Clock_Refuses_The_Write(void) {
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+
+    uint32_t reads = mock_clock.reads;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_UINT32(STS_CLOCK_MAX_POLLS, mock_clock.reads - reads);
+    assert_gap_sent(1U, "the refused write is neither sent nor counted");
+    TEST_ASSERT_EQUAL_UINT32(TEST_SEED_HARD_FAILURES, len_bus.bus.hard_failures);
+
+    mock_clock.step = 1U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    assert_gap_sent(2U, "sent once the clock runs");
+}
+
+/* Torque off is the stop command: it goes out whatever the clock does. Nothing else does, whatever its value. */
+void test_STS_Gap_Stopped_Clock_Still_Sends_Torque_Off(void) {
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetAcceleration(&len_servo, 0U));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPWM(&len_servo, 0U, STS_DIR_CCW));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingMode(&len_servo, STS_MODE_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetEEPROMLock(&len_servo, EEPROM_LOCK));
+    assert_gap_sent(1U, "only the goal so far");
+
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_OFF));
+    assert_gap_sent(2U, "torque off is sent and counted");
+    TEST_ASSERT_EQUAL_HEX8(EXPECTED_REG_TORQUE_ENABLE, script.tx_log[1][VW_IDX_ADDRESS]);
+    TEST_ASSERT_EQUAL_HEX8(VW_TORQUE_OFF, script.tx_log[1][VW_IDX_VALUE]);
+
+    /* The goal's gap is still due. */
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+
+    sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_OFF));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
+}
+
+/* A stop that got no reply must not look like one that worked. */
+void test_STS_Gap_Stopped_Clock_Torque_Off_Reports_A_Lost_Reply(void) {
+    const mock_step_t steps[] = {{rt_ack, EXPECTED_WRITE_ACK_LEN, STS_OK}, {NULL, 0U, STS_OK}};
+    use_gap_bus();
+    stop_clock();
+    script.steps      = steps;
+    script.step_count = 2U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetTorqueEnable(&len_servo, VW_TORQUE_OFF));
+    assert_gap_sent(2U, "torque off is sent");
+}
+
+/* A 16-bit write that includes the torque register is judged by the byte that lands in it. */
+void test_STS_Gap_Torque_Off_Inside_A_16_Bit_Write(void) {
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write16(&len_servo, STS_REG_TORQUE_ENABLE, 0x0001U));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write16(&len_servo, STS_REG_TORQUE_ENABLE - 1U, 0x0100U));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write16(&len_servo, STS_REG_TORQUE_ENABLE, 0x3200U));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write16(&len_servo, STS_REG_TORQUE_ENABLE - 1U, 0x0001U));
+}
+
+/* Torque off still leaves the gap when the clock runs: sent at once it would undo an earlier speed or acceleration. */
+void test_STS_Gap_Torque_Off_Waits_While_The_Clock_Runs(void) {
+    sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
+    sts_servo_t *const stopped[] = {&len_servo, &all};
+
+    for (size_t i = 0U; i < 2U; i++) {
+        use_gap_bus();
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(stopped[i], VW_TORQUE_OFF));
+        TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
+    }
+}
+
+/* Entering PWM mode writes 0 to 0x2C, a motion register, and then the mode. */
+void test_STS_Gap_Between_PWM_Clear_And_Mode(void) {
+    use_gap_bus();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
+
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_gap_sent(1U, "the clear is sent, the mode is not");
+
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_gap_sent(2U, "the clear and its read-back are sent, the mode is not");
+
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    uint32_t reads = mock_clock.reads;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(2U * STS_CLOCK_MAX_POLLS, mock_clock.reads - reads, "one wait each: the mode is not tried");
+    assert_gap_sent(1U, "after a goal the clear has to wait too: neither is sent");
+}
+
+/* A write that was never sent has nothing to read back, and a second try would only wait again. */
+void test_STS_Gap_Verified_Writes_Report_The_Stopped_Clock(void) {
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    uint32_t reads = mock_clock.reads;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write8Verified(&len_servo, STS_REG_ACCELERATION, 0U));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write16Verified(&len_servo, STS_REG_GOAL_SPEED, 0U));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueLimitVerified(&len_servo, 0U));
+    TEST_ASSERT_EQUAL_UINT32(4U * STS_CLOCK_MAX_POLLS, mock_clock.reads - reads);
+    assert_gap_sent(1U, "no write and no read-back");
+}
+
+/* Another servo may already own the new ID: a ping there must not confirm a change that was never sent. */
+void test_STS_Gap_Refused_Id_Change_Keeps_The_Handle(void) {
+    use_gap_bus();
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetIDVerified(&len_servo, VW_NEW_ID));
+    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetID(&len_servo, VW_NEW_ID));
+    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
+    assert_gap_sent(1U, "no ID write and no ping");
+}
+
+/* A clock pointer lost after init is handled like a stopped clock, not called. */
+void test_STS_Gap_Missing_Clock_Refuses_The_Write(void) {
+    use_gap_bus();
+    len_bus.bus.get_tick_ms = NULL;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_OFF));
 }
