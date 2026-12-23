@@ -42,6 +42,15 @@ sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode) {
         return STS_ERR_INVALID_PARAM;
     }
 
+    /* In PWM mode the next torque on starts the motor with whatever 0x2C holds. */
+    if (mode == (uint32_t)STS_MODE_PWM) {
+        sts_result_t res = STS_Write16(servo, STS_REG_GOAL_PWM, 0U);
+        /* A fault flag does not mean the 0 was refused: go on, and return the mode write's result. */
+        if (res != STS_OK && res != STS_ERR_HARDWARE) {
+            return res;
+        }
+    }
+
     return STS_Write8(servo, STS_REG_OPERATION_MODE, (uint8_t)mode);
 }
 
@@ -119,8 +128,9 @@ sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, uint32_t dir) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    uint16_t reg_val = (uint16_t)pwm | ((uint16_t)dir * STS_SPEED_DIRECTION_BIT);
-    return STS_Write16(servo, STS_REG_GOAL_SPEED, reg_val);
+    /* The PWM direction bit is set for CCW, unlike the speed and step bit. A stop is always plain 0. */
+    uint16_t dir_bit = (dir == (uint32_t)STS_DIR_CCW && pwm != 0U) ? STS_PWM_DIRECTION_BIT : 0U;
+    return STS_Write16(servo, STS_REG_GOAL_PWM, (uint16_t)(pwm | dir_bit));
 }
 
 sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir) {
@@ -260,6 +270,13 @@ sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, uint32_t mode) {
     }
     if (mode > STS_MODE_STEP) {
         return STS_ERR_INVALID_PARAM;
+    }
+
+    if (mode == (uint32_t)STS_MODE_PWM) {
+        sts_result_t res = verify16_resend_once(servo, STS_REG_GOAL_PWM, 0U);
+        if (res != STS_OK && res != STS_ERR_HARDWARE) {
+            return res;
+        }
     }
     return verify8_resend_once(servo, STS_REG_OPERATION_MODE, (uint8_t)mode);
 }

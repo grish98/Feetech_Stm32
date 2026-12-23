@@ -385,6 +385,16 @@ int main(void) {
     RUN_TEST(test_STS_SetTorqueLimitVerified_Second_Read_Back_Failure_Final);
     RUN_TEST(test_STS_SetOperatingModeVerified_Accepts_Step_Mode);
     RUN_TEST(test_STS_SetOperatingModeVerified_Rejects_First_Invalid_Mode);
+    RUN_TEST(test_STS_SetOperatingMode_PWM_Clears_Goal_PWM_First);
+    RUN_TEST(test_STS_SetOperatingMode_PWM_Not_Entered_When_Clear_Fails);
+    RUN_TEST(test_STS_SetOperatingMode_PWM_Entered_When_Servo_Flags_Fault);
+    RUN_TEST(test_STS_SetOperatingMode_PWM_Returns_Mode_Result_After_Faulted_Clear);
+    RUN_TEST(test_STS_SetOperatingMode_PWM_Reports_Failed_Mode_Write);
+    RUN_TEST(test_STS_SetOperatingModeVerified_PWM_Confirms_Clear_Then_Mode);
+    RUN_TEST(test_STS_SetOperatingModeVerified_PWM_Clear_Resent_Once);
+    RUN_TEST(test_STS_SetOperatingModeVerified_PWM_Not_Entered_When_Clear_Unconfirmed);
+    RUN_TEST(test_STS_SetOperatingModeVerified_PWM_Fault_Flag_Still_Confirms_Mode);
+    RUN_TEST(test_STS_SetOperatingModeVerified_PWM_Returns_Mode_Result_After_Faulted_Clear);
     RUN_TEST(test_STS_Write8Verified_Works_From_Id_253);
     RUN_TEST(test_STS_Write16Verified_Works_From_Id_253);
     RUN_TEST(test_STS_SetIDVerified_Accepts_Id_253);
