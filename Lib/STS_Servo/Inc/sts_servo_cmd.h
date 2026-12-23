@@ -79,6 +79,11 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
  *       argument errors send nothing. Read-back advice: see the file header.
  * @note The driver keeps no record of the mode. Call the target function that matches the mode the
  *       servo is in: STS_SetTargetPosition and STS_SetTargetStep write the same register.
+ * @note For STS_MODE_PWM the goal PWM (0x2C) is written to 0 first, so a value left there cannot start the
+ *       motor at the next torque on, and selecting PWM mode again stops a running motor. If that write fails,
+ *       its error is returned and the mode is not written. STS_ERR_HARDWARE is not such a failure: the mode is
+ *       still written, and its result is returned. A broadcast handle gets no replies, so a servo that
+ *       missed the clear goes unnoticed.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
 sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode);
@@ -249,7 +254,9 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
 /** @brief STS_SetTorqueEnable, confirmed by reading 0x28 back; re-sent once if needed. */
 sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable);
 
-/** @brief STS_SetOperatingMode, confirmed by reading 0x21 back; re-sent once if needed. */
+/** @brief STS_SetOperatingMode, confirmed by reading 0x21 back; re-sent once if needed. For STS_MODE_PWM the
+ *         0 in 0x2C is confirmed the same way first; if it is not, that error is returned and the mode is not
+ *         written. */
 sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, uint32_t mode);
 
 /** @brief STS_SetTorqueLimit, confirmed by reading 0x30 back; re-sent once if needed. */

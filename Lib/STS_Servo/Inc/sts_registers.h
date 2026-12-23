@@ -71,6 +71,7 @@
 #define STS_REG_ACCELERATION    0x29 /**< Acceleration/deceleration ramp */
 #define STS_REG_GOAL_POSITION   0x2A /**< Target position (2 bytes, 0-4095) */
 #define STS_REG_GOAL_TIME       0x2C /**< Target movement duration (2 bytes) */
+#define STS_REG_GOAL_PWM        0x2C /**< PWM mode only: goal PWM (2 bytes); same address as STS_REG_GOAL_TIME */
 #define STS_REG_GOAL_SPEED      0x2E /**< Target movement speed (2 bytes) */
 #define STS_REG_LOCK            0x33 /**< 0: Unlock EPROM, 1: Lock EPROM */
 /** @} */
@@ -115,6 +116,10 @@
 #define STS_SPEED_MAGNITUDE_MASK  0x7FFFU  /**< Bits 0-14: Raw speed magnitude value */
 /** @} */
 
+
+/** @brief PWM register direction (address 0x2C). Bit 10: 1 = CCW (Positive), 0 = CW (Negative); the reverse of
+ *         STS_SPEED_DIRECTION_BIT. */
+#define STS_PWM_DIRECTION_BIT     0x0400U
 
 /** * @name Load Register Bitmasks (Address 0x2A)
  * @brief Masks for parsing present load telemetry.

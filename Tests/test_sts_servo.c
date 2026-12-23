@@ -122,6 +122,7 @@
 #define EXPECTED_INST_WRITE         0x03U
 #define EXPECTED_WRITE16_PACKET_LEN 9U
 #define EXPECTED_REG_GOAL_POSITION  0x2AU
+#define EXPECTED_REG_GOAL_PWM       0x2CU
 #define EXPECTED_REG_GOAL_SPEED     0x2EU
 #define EXPECTED_REG_TORQUE_LIMIT   0x30U
 
@@ -1660,11 +1661,11 @@ void test_STS_SetOperatingMode_Rejects_Value_Wider_Than_8_Bits(void) {
     }
 }
 
-/* Each mode reaches the servo as its own value: one WRITE8 to 0x21, whole packet pinned. */
+/* Each mode but PWM reaches the servo as its own value: one WRITE8 to 0x21, whole packet pinned. PWM mode takes
+ * two writes and has its own tests. */
 void test_STS_SetOperatingMode_Writes_Each_Mode(void) {
     static const struct { const char *name; sts_operating_mode_t mode; uint8_t wire_value; } cases[] = {
-        {"position", STS_MODE_POSITION, 0x00U}, {"speed", STS_MODE_SPEED, 0x01U},
-        {"pwm", STS_MODE_PWM, 0x02U}, {"step", STS_MODE_STEP, 0x03U},
+        {"position", STS_MODE_POSITION, 0x00U}, {"speed", STS_MODE_SPEED, 0x01U}, {"step", STS_MODE_STEP, 0x03U},
     };
 
     for (uint32_t i = 0U; i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); i++) {
@@ -1762,7 +1763,7 @@ void test_STS_SetTargetPWM_Success(void) {
 
     sts_result_t res = STS_SetTargetPWM(&test_servo, TARGET_VALID_PWM_CCW, STS_DIR_CW);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_SPEED, 0x81F4U);
+    assert_single_write16(EXPECTED_REG_GOAL_PWM, 0x01F4U);
 }
 
 void test_STS_SetTargetStep_Success(void) {
@@ -1787,7 +1788,7 @@ void test_STS_SetTargetPWM_Max_Boundary(void) {
 
     sts_result_t res = STS_SetTargetPWM(&test_servo, STS_MAX_PWM, STS_DIR_CCW);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_SPEED, 0x03E8U);
+    assert_single_write16(EXPECTED_REG_GOAL_PWM, 0x07E8U);
 }
 
 void test_STS_SetTargetStep_Max_Boundary(void) {
@@ -1803,7 +1804,7 @@ void test_STS_SetTargetPWM_Max_Reverse(void) {
     queue_write_ack();
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPWM(&test_servo, STS_MAX_PWM, STS_DIR_CW));
-    assert_single_write16(EXPECTED_REG_GOAL_SPEED, 0x83E8U);
+    assert_single_write16(EXPECTED_REG_GOAL_PWM, 0x03E8U);
 }
 
 void test_STS_SetTargetStep_Max_Reverse(void) {
@@ -1819,7 +1820,12 @@ void test_STS_SetTargetPWM_Zero_Boundary(void) {
 
     sts_result_t res = STS_SetTargetPWM(&test_servo, TARGET_ZERO, STS_DIR_CCW);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_SPEED, 0x0000U);
+    assert_single_write16(EXPECTED_REG_GOAL_PWM, 0x0000U);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPWM(&test_servo, TARGET_ZERO, STS_DIR_CW));
+    assert_single_write16(EXPECTED_REG_GOAL_PWM, 0x0000U);
 }
 
 void test_STS_SetTargetStep_Zero_Boundary(void) {
@@ -4432,6 +4438,151 @@ void test_STS_SetOperatingModeVerified_Rejects_First_Invalid_Mode(void) {
     use_vw_bus(NULL, 0U);
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetOperatingModeVerified(&len_servo, (sts_operating_mode_t)(STS_MODE_STEP + 1U)));
     TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+}
+
+/* --- Entering PWM mode: 0x2C is cleared first, or a value left there starts the motor at the next torque on --- */
+
+#define VW_LEFT_OVER_PWM            300U
+
+static uint8_t vw_ack_hw[EXPECTED_WRITE_ACK_LEN];
+
+/* Packets sent to ID 10, in order: 'c' and 'm' write 0 to 0x2C and the PWM mode to 0x21; 'C' and 'M' read them. */
+static void assert_pwm_entry(const char *packets) {
+    uint32_t n = (uint32_t)strlen(packets);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(n, script.tx_count, "packet count");
+    for (uint32_t i = 0U; i < n; i++) {
+        const uint8_t *sent = script.tx_log[i];
+        uint8_t is_clear = (packets[i] == 'c' || packets[i] == 'C') ? 1U : 0U;
+        uint8_t is_write = (packets[i] == 'c' || packets[i] == 'm') ? 1U : 0U;
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(TEST_VALID_ID, sent[STS_IDX_ID], "packet id");
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE((is_write != 0U) ? EXPECTED_INST_WRITE : VW_INST_READ, sent[STS_IDX_INSTRUCTION], "instruction");
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE((is_clear != 0U) ? EXPECTED_REG_GOAL_PWM : EXPECTED_REG_OPERATION_MODE, sent[VW_IDX_ADDRESS], "register");
+        if (packets[i] == 'c') {
+            TEST_ASSERT_EQUAL_UINT16_MESSAGE(EXPECTED_WRITE16_PACKET_LEN, script.tx_log_len[i], "clear length");
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x00U, sent[VW_IDX_VALUE], "clear low byte");
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x00U, sent[VW_IDX_VALUE + 1U], "clear high byte");
+        } else if (packets[i] == 'm') {
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x02U, sent[VW_IDX_VALUE], "mode value");
+        }
+    }
+}
+
+void test_STS_SetOperatingMode_PWM_Clears_Goal_PWM_First(void) {
+    const mock_step_t steps[] = { VW_ACK, VW_ACK };
+    use_vw_bus(steps, VW_COUNT(steps));
+
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cm");
+}
+
+void test_STS_SetOperatingMode_PWM_Not_Entered_When_Clear_Fails(void) {
+    const mock_step_t lost[] = { VW_LOST, VW_ACK };
+    use_vw_bus(lost, VW_COUNT(lost));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("c");
+
+    uint8_t corrupt[EXPECTED_WRITE_ACK_LEN];
+    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, corrupt);
+    corrupt[EXPECTED_WRITE_ACK_LEN - 1U] ^= 0xFFU;
+    const mock_step_t bad_checksum[] = { {corrupt, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_ACK };
+    use_vw_bus(bad_checksum, VW_COUNT(bad_checksum));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CHECKSUM, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("c");
+}
+
+/* A fault flag on the clear is not a failure: the mode is written and the fault is reported. */
+void test_STS_SetOperatingMode_PWM_Entered_When_Servo_Flags_Fault(void) {
+    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, vw_ack_hw);
+    const mock_step_t steps[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK} };
+    use_vw_bus(steps, VW_COUNT(steps));
+
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cm");
+}
+
+/* The fault is on the clear only: the result is the mode write's own, clean or lost. */
+void test_STS_SetOperatingMode_PWM_Returns_Mode_Result_After_Faulted_Clear(void) {
+    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, vw_ack_hw);
+    const mock_step_t clean[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_ACK };
+    use_vw_bus(clean, VW_COUNT(clean));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cm");
+
+    const mock_step_t lost[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_LOST };
+    use_vw_bus(lost, VW_COUNT(lost));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cm");
+}
+
+void test_STS_SetOperatingMode_PWM_Reports_Failed_Mode_Write(void) {
+    const mock_step_t steps[] = { VW_ACK, VW_LOST, VW_ACK };
+    use_vw_bus(steps, VW_COUNT(steps));
+
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cm");
+}
+
+void test_STS_SetOperatingModeVerified_PWM_Confirms_Clear_Then_Mode(void) {
+    const mock_step_t steps[] = { VW_ACK, VW_RB16(0U, 0U), VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+    use_vw_bus(steps, VW_COUNT(steps));
+
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cCmM");
+}
+
+void test_STS_SetOperatingModeVerified_PWM_Clear_Resent_Once(void) {
+    const mock_step_t steps[] = { VW_LOST, VW_RB16(0U, VW_LEFT_OVER_PWM), VW_ACK, VW_RB16(1U, 0U),
+                                  VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+    use_vw_bus(steps, VW_COUNT(steps));
+
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cCcCmM");
+}
+
+void test_STS_SetOperatingModeVerified_PWM_Not_Entered_When_Clear_Unconfirmed(void) {
+    const mock_step_t steps[] = { VW_ACK, VW_RB16(0U, VW_LEFT_OVER_PWM), VW_ACK, VW_RB16(1U, VW_LEFT_OVER_PWM),
+                                  VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+    use_vw_bus(steps, VW_COUNT(steps));
+
+    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cCcC");
+
+    const mock_step_t no_read_back[] = { VW_ACK, VW_LOST, VW_LOST, VW_LOST, VW_ACK, VW_LOST, VW_LOST, VW_LOST,
+                                         VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+    use_vw_bus(no_read_back, VW_COUNT(no_read_back));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cCCCcCCC");
+}
+
+/* STS_ERR_HARDWARE means the mode is confirmed, so a clear confirmed with a fault flag goes on to the mode. */
+void test_STS_SetOperatingModeVerified_PWM_Fault_Flag_Still_Confirms_Mode(void) {
+    const uint8_t zero[STS_DATA_LEN_16BIT] = {0U, 0U};
+    const uint8_t mode = STS_MODE_PWM;
+    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, zero, STS_DATA_LEN_16BIT, vw_rb16[0]);
+    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, &mode, PAYLOAD_LEN_1_BYTE, vw_rb8[0]);
+    const mock_step_t steps[] = { VW_ACK, {vw_rb16[0], EXPECTED_READ16_ACK_LEN, STS_OK},
+                                  VW_ACK, {vw_rb8[0], EXPECTED_READ8_ACK_LEN, STS_OK} };
+    use_vw_bus(steps, VW_COUNT(steps));
+
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cCmM");
+}
+
+/* The fault is on the clear only: an unconfirmed mode must not be reported as confirmed with a fault. */
+void test_STS_SetOperatingModeVerified_PWM_Returns_Mode_Result_After_Faulted_Clear(void) {
+    const uint8_t zero[STS_DATA_LEN_16BIT] = {0U, 0U};
+    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, zero, STS_DATA_LEN_16BIT, vw_rb16[0]);
+    const mock_step_t clean[] = { VW_ACK, {vw_rb16[0], EXPECTED_READ16_ACK_LEN, STS_OK},
+                                  VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+    use_vw_bus(clean, VW_COUNT(clean));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cCmM");
+
+    const mock_step_t not_applied[] = { VW_ACK, {vw_rb16[0], EXPECTED_READ16_ACK_LEN, STS_OK},
+                                        VW_ACK, VW_RB8(0U, STS_MODE_POSITION), VW_ACK, VW_RB8(1U, STS_MODE_POSITION) };
+    use_vw_bus(not_applied, VW_COUNT(not_applied));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
+    assert_pwm_entry("cCmMmM");
 }
 
 /* ID 253 is the last unicast ID: a valid handle and a valid target. */
