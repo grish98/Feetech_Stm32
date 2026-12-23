@@ -33,7 +33,7 @@ void tearDown(void) {
 void test_Default_Handler_Fails_The_Test(void) {
     mock_script_reset(&script, NULL, 0U);
     script.tx_cap = 1U;
-    (void)STS_Bus_Init(&bus, &script, mock_script_tx, mock_script_rx);
+    (void)STS_Bus_Init(&bus, &script, mock_script_tx, mock_script_rx, mock_get_tick);
 
     (void)mock_script_tx(&bus, packet, sizeof(packet));
     (void)mock_script_tx(&bus, packet, sizeof(packet));
@@ -43,7 +43,7 @@ void test_Default_Handler_Fails_The_Test(void) {
 void test_Null_Hook_Falls_Back_To_Default_Handler(void) {
     memset(&script, 0, sizeof(script));
     script.tx_cap = 1U;
-    (void)STS_Bus_Init(&bus, &script, mock_script_tx, mock_script_rx);
+    (void)STS_Bus_Init(&bus, &script, mock_script_tx, mock_script_rx, mock_get_tick);
 
     (void)mock_script_tx(&bus, packet, sizeof(packet));
     (void)mock_script_tx(&bus, packet, sizeof(packet));

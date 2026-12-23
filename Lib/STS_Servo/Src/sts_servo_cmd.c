@@ -231,9 +231,10 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
 
 /* --- Verified writes --- */
 
-/* Confirmed (with or without a fault flag) or a caller error: nothing to gain from a re-send. */
+/* Confirmed (with or without a fault flag), a caller error or a stopped clock: nothing to gain from a re-send. */
 static uint8_t verify_is_final(sts_result_t res) {
-    return (res == STS_OK || res == STS_ERR_HARDWARE || res == STS_ERR_NULL_PTR || res == STS_ERR_INVALID_PARAM) ? 1U : 0U;
+    return (res == STS_OK || res == STS_ERR_HARDWARE || res == STS_ERR_NULL_PTR || res == STS_ERR_INVALID_PARAM ||
+            res == STS_ERR_CLOCK) ? 1U : 0U;
 }
 
 /* Absolute register: a second identical write gives the same final state, so one re-send is safe. */
@@ -301,7 +302,7 @@ sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id) {
 
     /* Never re-sent: a repeat would go to the old ID after a change that happened. */
     sts_result_t res = write_id(servo, new_id);
-    if (res == STS_ERR_NULL_PTR || res == STS_ERR_INVALID_PARAM) {
+    if (res == STS_ERR_NULL_PTR || res == STS_ERR_INVALID_PARAM || res == STS_ERR_CLOCK) {
         return res;
     }
 

@@ -32,6 +32,14 @@
 #define STS_MAX_RX_BUFFER       128U
 #define STS_DEFAULT_TIMEOUT_MS  10U
 #define STS_MAX_READ_RETRIES    254U  /**< Largest accepted max_read_retries; larger values are rejected */
+#define STS_WRITE_GAP_MS        2U    /**< Clock ticks between a motion write (0x29 to 0x2F) and the next write to that servo */
+#define STS_ID_MAP_BYTES        32U   /**< One bit for every ID, 0 to 255 */
+
+/** Clock reads before the wait for the gap gives up with STS_ERR_CLOCK. The clock must advance by
+ *  STS_WRITE_GAP_MS within this many reads; a build for a very fast processor can set a larger value. */
+#ifndef STS_CLOCK_MAX_POLLS
+#define STS_CLOCK_MAX_POLLS     100000U
+#endif
 
 
 
@@ -60,12 +68,19 @@ typedef sts_result_t (*sts_hal_receive_t)(sts_bus_t *bus, uint8_t *data, uint16_
 typedef sts_result_t (*sts_hal_flush_rx_t)(sts_bus_t *bus);
 
 /**
+ * @brief Millisecond clock: free-running in steps of 1 ms, never set back, wraps from 0xFFFFFFFF to 0. The driver
+ *        uses it to keep a gap after motion writes, so it must run whenever a servo command is sent.
+ */
+typedef uint32_t (*sts_hal_get_tick_t)(void);
+
+/**
  * @brief STS Shared Bus Handle
  */
 struct sts_bus_s {
     void *port_handle;              /**< Opaque pointer to the physical UART hardware */
     sts_hal_transmit_t transmit;    /**< Injected TX function */
     sts_hal_receive_t receive;      /**< Injected RX function */
+    sts_hal_get_tick_t get_tick_ms; /**< Injected millisecond clock */
     sts_hal_flush_rx_t flush_rx;    /**< Discards everything received so far; called before read retries and after a bad length. NULL = no-op. */
 
     uint8_t max_read_retries;       /**< Read and ping retries, 0 to STS_MAX_READ_RETRIES (above that, engine commands return STS_ERR_INVALID_PARAM). The engine never retries a write; verified torque, mode and limit writes re-send once. */
@@ -76,6 +91,11 @@ struct sts_bus_s {
     uint32_t total_retries;      /**< Read and ping attempts after the first (each retry = +1) */
     uint32_t retry_saves;        /**< Reads and pings that failed, then succeeded on a retry */
     uint32_t hard_failures;      /**< Transactions whose final attempt failed (neither OK nor HARDWARE) */
+
+    /* Driver state for the gap after a motion write; see STS_Write8. */
+    uint32_t motion_write_ms;                    /**< When the last motion write on the bus returned */
+    uint8_t  motion_ids[STS_ID_MAP_BYTES];       /**< Bit per ID: a motion write returned at motion_write_ms */
+    uint8_t  motion_ids_prev[STS_ID_MAP_BYTES];  /**< Bit per ID: a motion write returned one tick before that */
 
     uint8_t tx_buf[STS_MAX_TX_BUFFER];
     uint8_t rx_buf[STS_MAX_RX_BUFFER];
@@ -93,8 +113,15 @@ typedef struct sts_servo_t {
 
 /**
  * @brief Initializes the hardware bus abstraction.
+ * @param bus         Bus to initialise; resets every field and ends any gap after a motion write (see STS_Write8).
+ * @param port_handle Passed through to the callbacks; may be NULL.
+ * @param tx_func     Transmit callback, required.
+ * @param rx_func     Receive callback, required.
+ * @param get_tick_ms Millisecond clock, required.
+ * @return STS_OK, or STS_ERR_NULL_PTR with the bus unchanged if bus or a required function is NULL.
  */
-sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t tx_func, sts_hal_receive_t rx_func);
+sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t tx_func, sts_hal_receive_t rx_func,
+                          sts_hal_get_tick_t get_tick_ms);
 
 /**
  * @brief Initializes a servo handle.
@@ -103,12 +130,13 @@ sts_result_t STS_Bus_Init(sts_bus_t *bus, void *port_handle, sts_hal_transmit_t 
  * @param id    The hardware ID of the servo (must be < 254), compared as 32 bits.
  * @return STS_OK on success, 
  * STS_ERR_NULL_PTR if servo/bus are NULL,
- * STS_ERR_INVALID_PARAM if ID is 254 or above.
+ * STS_ERR_INVALID_PARAM if ID is 254 or above, or the bus has no transmit, receive or clock function.
  */
 sts_result_t STS_Servo_Init(sts_servo_t *servo, sts_bus_t *bus, uint32_t id);
 
 /**
  * @brief  Safe wrapper for HAL transmission.
+ * @note   Sends at once: it neither waits for the gap after a motion write nor starts one; see STS_Write8.
  * @return STS_ERR_NULL_PTR if function pointer is missing, else HAL result.
  */
 sts_result_t STS_Bus_Transmit(sts_bus_t *bus, const uint8_t *data, uint16_t len);
@@ -173,8 +201,13 @@ sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
  * @note  One attempt, never retried. If the command was sent and the call fails, the outcome
  *        is unknown; argument errors send nothing. Read the register back where it matters, or use
  *        STS_Write8Verified.
+ * @note  The servo can drop a goal, speed or acceleration write that another write follows within about 1 ms,
+ *        although it acknowledges it. A write to a servo therefore waits until STS_WRITE_GAP_MS clock ticks after
+ *        that servo's last write to 0x29 to 0x2F. See docs/design-decisions.md.
  * @return STS_ERR_INVALID_PARAM, with nothing sent, for a write to the ID register (0x05) from a broadcast
- *         handle: it would renumber every servo on the bus.
+ *         handle: it would renumber every servo on the bus. STS_ERR_CLOCK, with nothing sent, if the write had
+ *         to wait and the millisecond clock did not advance; only a write of 0 to torque enable (0x28) is then
+ *         sent anyway.
  */
 sts_result_t STS_Write8(sts_servo_t *servo, uint8_t reg_addr, uint8_t value);
 
@@ -182,7 +215,7 @@ sts_result_t STS_Write8(sts_servo_t *servo, uint8_t reg_addr, uint8_t value);
  * @brief Writes a word (16-bit) to a specific servo register (Little-Endian).
  * @note  One attempt, never retried; see STS_Write8.
  * @return STS_ERR_INVALID_PARAM, with nothing sent, for a broadcast write that covers the ID register
- *         (reg_addr 0x04 or 0x05).
+ *         (reg_addr 0x04 or 0x05). STS_ERR_CLOCK as for STS_Write8.
  */
 sts_result_t STS_Write16(sts_servo_t *servo, uint8_t reg_addr, uint16_t value);
 
@@ -200,10 +233,11 @@ sts_result_t STS_Read16(sts_servo_t *servo, uint8_t reg_addr, uint16_t *value_ou
 
 /**
  * @brief Writes a byte, then reads the register back to confirm it. Never re-sends.
- * @note  The read-back runs even if the write failed, since a failed write may still have been applied.
+ * @note  The read-back runs even if the write failed, since a failed write may still have been applied. After
+ *        STS_ERR_CLOCK there is no read-back: nothing was sent.
  * @return STS_OK if the read-back equals value; STS_ERR_HARDWARE if it equals value but the servo flags a
  *         fault in its status byte; STS_ERR_VERIFY if it differs; the read's code if the read-back failed.
- *         STS_ERR_NULL_PTR or STS_ERR_INVALID_PARAM (broadcast handle) with nothing sent.
+ *         STS_ERR_NULL_PTR, STS_ERR_INVALID_PARAM (broadcast handle) or STS_ERR_CLOCK with nothing sent.
  */
 sts_result_t STS_Write8Verified(sts_servo_t *servo, uint8_t reg_addr, uint8_t value);
 

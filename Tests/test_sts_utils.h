@@ -54,6 +54,19 @@ typedef struct {
 
 extern mock_uart_t dummy_uart_port;
 
+/** @brief Mock millisecond clock. Each read returns now, then advances it by step; step 0 is a stopped clock. */
+typedef struct {
+    uint32_t now;
+    uint32_t step;
+    uint32_t last;    /**< Value the last read returned */
+    uint32_t reads;   /**< Number of reads */
+} mock_clock_t;
+
+extern mock_clock_t mock_clock;
+
+/** @brief The clock callback for STS_Bus_Init, driven by mock_clock. */
+uint32_t mock_get_tick(void);
+
 /**
  * @brief Mock transmit function. Captures outgoing data into port->tx_buffer
  *        and increments tx_call_count. Always returns STS_OK.
