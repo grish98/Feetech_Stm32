@@ -158,6 +158,7 @@ int main(void) {
     RUN_TEST(test_STS_SetTargetAcceleration_Rejects_Value_Wider_Than_8_Bits);
     RUN_TEST(test_STS_SetTargetAcceleration_Max_Boundary);
     RUN_TEST(test_STS_SetTargetAcceleration_Min_Boundary);
+    RUN_TEST(test_STS_No_Limit_Constants_Send_Zero);
     RUN_TEST(test_STS_SetTargetSpeed_Max_Boundary);
     RUN_TEST(test_STS_SetTargetSpeed_Min_Boundary);
     RUN_TEST(test_STS_SetTargetSpeed_Reverse_Direction_Allowed);
@@ -168,6 +169,7 @@ int main(void) {
     RUN_TEST(test_STS_SetOperatingMode_Success);
     RUN_TEST(test_STS_SetOperatingMode_Invalid_Mode);
     RUN_TEST(test_STS_SetOperatingMode_Writes_Each_Mode);
+    RUN_TEST(test_STS_SetOperatingMode_Rejects_Value_Wider_Than_8_Bits);
 
     printf("\n--- STS PWM & Step Control Tests ---\n");
     RUN_TEST(test_STS_PWM_Step_Null_Guards);
@@ -175,6 +177,7 @@ int main(void) {
     RUN_TEST(test_STS_SetTargetStep_Out_Of_Range);
     RUN_TEST(test_STS_SetTargetPWM_Rejects_Value_Wider_Than_16_Bits);
     RUN_TEST(test_STS_SetTargetStep_Rejects_Value_Wider_Than_16_Bits);
+    RUN_TEST(test_STS_Direction_Outside_Enum_Rejected);
     RUN_TEST(test_STS_SetTargetPWM_Success);
     RUN_TEST(test_STS_SetTargetStep_Success);
     RUN_TEST(test_STS_SetTargetStep_Reverse_Direction);
@@ -210,8 +213,13 @@ int main(void) {
     RUN_TEST(test_STS_SetEEPROMLock_Zero_Unlocks_Any_Other_Value_Locks);
     RUN_TEST(test_STS_SetID_Null_Guard);
     RUN_TEST(test_STS_SetID_Out_Of_Range);
+    RUN_TEST(test_STS_SetID_Rejects_Broadcast_ID);
+    RUN_TEST(test_STS_SetID_Rejects_Broadcast_Handle);
+    RUN_TEST(test_STS_Raw_Write_Rejects_Broadcast_ID_Register);
+    RUN_TEST(test_STS_Raw_Write_Broadcast_Beside_ID_Register_Sent);
     RUN_TEST(test_STS_SetID_Rejects_Value_Wider_Than_8_Bits);
     RUN_TEST(test_STS_SetID_Success);
+    RUN_TEST(test_STS_SetID_Handle_Kept_Unless_Acknowledged);
 
     printf("\n--- Scripted Transport Self-Tests ---\n");
     RUN_TEST(test_Mock_Script_Reply_Arrives_At_Its_Transmit);

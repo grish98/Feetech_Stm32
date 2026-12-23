@@ -148,6 +148,7 @@ void test_STS_SetTargetAcceleration_Max_Boundary(void);
 void test_STS_SetTargetSpeed_Max_Boundary(void);
 void test_STS_SetTargetSpeed_Min_Boundary(void);
 void test_STS_SetTargetAcceleration_Min_Boundary(void);
+void test_STS_No_Limit_Constants_Send_Zero(void);
 void test_STS_SetTargetSpeed_Reverse_Direction_Allowed(void);
 void test_STS_SetTargetSpeed_Max_Reverse_Allowed(void);
 
@@ -156,6 +157,7 @@ void test_STS_SetOperatingMode_Null_Guard(void);
 void test_STS_SetOperatingMode_Success(void);
 void test_STS_SetOperatingMode_Invalid_Mode(void);
 void test_STS_SetOperatingMode_Writes_Each_Mode(void);
+void test_STS_SetOperatingMode_Rejects_Value_Wider_Than_8_Bits(void);
 
 /* --- STS PWM & Step Control Tests --- */
 void test_STS_PWM_Step_Null_Guards(void);
@@ -163,6 +165,7 @@ void test_STS_SetTargetPWM_Out_Of_Range(void);
 void test_STS_SetTargetStep_Out_Of_Range(void);
 void test_STS_SetTargetPWM_Rejects_Value_Wider_Than_16_Bits(void);
 void test_STS_SetTargetStep_Rejects_Value_Wider_Than_16_Bits(void);
+void test_STS_Direction_Outside_Enum_Rejected(void);
 void test_STS_SetTargetPWM_Success(void);
 void test_STS_SetTargetStep_Success(void);
 void test_STS_SetTargetStep_Reverse_Direction(void);
@@ -196,8 +199,13 @@ void test_STS_SetEEPROMLock_States(void);
 void test_STS_SetEEPROMLock_Zero_Unlocks_Any_Other_Value_Locks(void);
 void test_STS_SetID_Null_Guard(void);
 void test_STS_SetID_Out_Of_Range(void);
+void test_STS_SetID_Rejects_Broadcast_ID(void);
+void test_STS_SetID_Rejects_Broadcast_Handle(void);
+void test_STS_Raw_Write_Rejects_Broadcast_ID_Register(void);
+void test_STS_Raw_Write_Broadcast_Beside_ID_Register_Sent(void);
 void test_STS_SetID_Rejects_Value_Wider_Than_8_Bits(void);
 void test_STS_SetID_Success(void);
+void test_STS_SetID_Handle_Kept_Unless_Acknowledged(void);
 
 /* --- Scripted Transport Self-Tests --- */
 void test_Mock_Script_Reply_Arrives_At_Its_Transmit(void);

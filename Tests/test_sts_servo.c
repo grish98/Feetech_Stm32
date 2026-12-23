@@ -162,7 +162,7 @@
 #define TEST_ZERO_RX_LEN            0U     /* Simulates disconnected line */
 
 /* EEPROM & ID Test Values */
-#define TEST_MOCK_NEW_ID            10U
+#define TEST_MOCK_NEW_ID            11U
 #define TEST_MOCK_GARBAGE_LOCK      255U   
 
 /* ==========================================================================
@@ -1590,6 +1590,18 @@ void test_STS_SetTargetAcceleration_Min_Boundary(void) {
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
 }
 
+/* The named "no limit" values are the register's 0. */
+void test_STS_No_Limit_Constants_Send_Zero(void) {
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&test_servo, STS_SPEED_NO_LIMIT, STS_DIR_CCW));
+    assert_single_write16(EXPECTED_REG_GOAL_SPEED, 0x0000U);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    queue_write_ack();
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetAcceleration(&test_servo, STS_ACCEL_NO_RAMP));
+    assert_single_write8(EXPECTED_REG_ACCELERATION, 0x00U);
+}
+
 void test_STS_SetTargetSpeed_Reverse_Direction_Allowed(void) {
     const uint16_t valid_speed = 1000U; 
     
@@ -1631,6 +1643,21 @@ void test_STS_SetOperatingMode_Invalid_Mode(void) {
     sts_result_t res = STS_SetOperatingMode(&test_servo, invalid_mode);
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, res);
+}
+
+/* The Arm build stores the mode enum in one byte: each of these arrived as a valid mode. */
+void test_STS_SetOperatingMode_Rejects_Value_Wider_Than_8_Bits(void) {
+    const uint32_t wide_modes[] = { 0x100U, 0x103U, 0x10001U, 0xFFFFFF00U };
+
+    for (uint32_t i = 0U; i < sizeof(wide_modes) / sizeof(wide_modes[0]); i++) {
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetOperatingMode(&test_servo, wide_modes[i]));
+        assert_no_effect();
+
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetOperatingModeVerified(&test_servo, wide_modes[i]));
+        assert_no_effect();
+    }
 }
 
 /* Each mode reaches the servo as its own value: one WRITE8 to 0x21, whole packet pinned. */
@@ -1707,6 +1734,26 @@ void test_STS_SetTargetStep_Rejects_Value_Wider_Than_16_Bits(void) {
     arm_no_effect_check();
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, (uint32_t)negative_step, STS_DIR_CCW));
     assert_no_effect();
+}
+
+/* Out-of-enum directions were truncated into the direction bit: 2 moved CCW, 3 moved CW.
+ * 256 to 0x10001 have 0 or 1 in their low 8 or 16 bits, so a check on a narrowed value would pass them. */
+void test_STS_Direction_Outside_Enum_Rejected(void) {
+    const uint32_t bad_dirs[] = { 2U, 3U, 0xFFFFFFFFU, 0x100U, 0x101U, 0x10000U, 0x10001U };
+
+    for (uint32_t i = 0U; i < sizeof(bad_dirs) / sizeof(bad_dirs[0]); i++) {
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetSpeed(&test_servo, 1000U, bad_dirs[i]));
+        assert_no_effect();
+
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetPWM(&test_servo, TARGET_VALID_PWM_CCW, bad_dirs[i]));
+        assert_no_effect();
+
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, TARGET_VALID_STEP_CCW, bad_dirs[i]));
+        assert_no_effect();
+    }
 }
 
 void test_STS_SetTargetPWM_Success(void) {
@@ -1995,6 +2042,69 @@ void test_STS_SetID_Out_Of_Range(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetID(&test_servo, invalid_id));
 }
 
+/* A servo given the broadcast ID would act on every broadcast and could no longer be addressed alone. */
+void test_STS_SetID_Rejects_Broadcast_ID(void) {
+    arm_no_effect_check();
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetID(&test_servo, STS_ID_BROADCAST_SYNC));
+    assert_no_effect();
+}
+
+/* From a broadcast handle the ID write would renumber every servo on the bus. */
+void test_STS_SetID_Rejects_Broadcast_Handle(void) {
+    const uint8_t handles[] = { STS_ID_BROADCAST_SYNC, STS_ID_BROADCAST_ASYNC };
+
+    for (uint32_t i = 0U; i < sizeof(handles); i++) {
+        test_servo.id = handles[i];
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetID(&test_servo, TEST_MOCK_NEW_ID));
+        assert_no_effect();
+    }
+    test_servo.id = TEST_VALID_ID;
+}
+
+/* The raw writes reach the ID register too: an 8-bit write at 0x05, a 16-bit write at 0x04 or 0x05. */
+void test_STS_Raw_Write_Rejects_Broadcast_ID_Register(void) {
+    const uint8_t handles[] = { STS_ID_BROADCAST_SYNC, STS_ID_BROADCAST_ASYNC };
+
+    for (uint32_t i = 0U; i < sizeof(handles); i++) {
+        test_servo.id = handles[i];
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write8(&test_servo, STS_REG_ID, TEST_MOCK_NEW_ID));
+        assert_no_effect();
+
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write16(&test_servo, STS_REG_ID, TEST_MOCK_NEW_ID));
+        assert_no_effect();
+
+        arm_no_effect_check();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM,
+                              STS_Write16(&test_servo, STS_REG_ID - 1U, (uint16_t)(TEST_MOCK_NEW_ID << 8U)));
+        assert_no_effect();
+    }
+    test_servo.id = TEST_VALID_ID;
+}
+
+/* Only the ID register is blocked: a broadcast write next to it, such as the baud rate at 0x06, still goes out. */
+void test_STS_Raw_Write_Broadcast_Beside_ID_Register_Sent(void) {
+    test_servo.id = STS_ID_BROADCAST_SYNC;
+
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write8(&test_servo, STS_REG_ID - 1U, 0x00U));
+    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
+    TEST_ASSERT_EQUAL_HEX8(STS_REG_ID - 1U, dummy_uart_port.tx_buffer[STS_IDX_PARAM_START]);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write8(&test_servo, STS_REG_ID + 1U, 0x00U));
+    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
+    TEST_ASSERT_EQUAL_HEX8(STS_REG_ID + 1U, dummy_uart_port.tx_buffer[STS_IDX_PARAM_START]);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write16(&test_servo, STS_REG_ID - 2U, 0x0000U));
+    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
+    TEST_ASSERT_EQUAL_HEX8(STS_REG_ID - 2U, dummy_uart_port.tx_buffer[STS_IDX_PARAM_START]);
+
+    test_servo.id = TEST_VALID_ID;
+}
+
 void test_STS_SetID_Rejects_Value_Wider_Than_8_Bits(void) {
     const uint32_t wide_id     = 0x00000105U; /* 261: the low 8 bits are 5, a valid ID */
     const int32_t  negative_id = -131067;     /* 0xFFFE0005 once unsigned: the low 16 bits are 5 */
@@ -2016,6 +2126,21 @@ void test_STS_SetID_Success(void) {
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&test_servo, high_id));
     assert_single_write8(EXPECTED_REG_ID, 0xFDU);
+    /* Measured on the bench: the acknowledgement carries the old ID, and the servo then answers only at the new one. */
+    TEST_ASSERT_EQUAL_UINT8(high_id, test_servo.id);
+}
+
+/* After a lost or faulted reply the change is unknown, so the handle keeps the old ID. */
+_Static_assert(TEST_MOCK_NEW_ID != TEST_VALID_ID, "a handle moved to the new ID must be told apart from one that stayed");
+void test_STS_SetID_Handle_Kept_Unless_Acknowledged(void) {
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetID(&test_servo, TEST_MOCK_NEW_ID));
+    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, test_servo.id);
+
+    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
+    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_LOAD, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
+    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetID(&test_servo, TEST_MOCK_NEW_ID));
+    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, test_servo.id);
 }
 
 /* ==========================================================================
