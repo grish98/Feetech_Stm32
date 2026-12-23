@@ -49,7 +49,7 @@
 #define STS_MAX_STEP          32767U /**< Maximum relative steps */
 #define STS_MAX_TORQUE        1000U  /**< Maximum dynamic torque limit */
 
-#define STS_SPEED_NO_LIMIT    0U     /**< Goal speed 0: no speed limit in position mode, still a move in step mode; stops the wheel in speed mode */
+#define STS_SPEED_NO_LIMIT    0U     /**< Goal speed 0: no speed limit in position and step mode; stops the wheel in speed mode */
 #define STS_ACCEL_NO_RAMP     0U     /**< Acceleration 0: no ramp in position mode; in speed mode the servo still ramps */
 
 #define EEPROM_UNLOCK         0U     /**< EEPROM write protection disabled */
@@ -128,7 +128,7 @@ sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out);
  * @param servo Pointer to an initialized servo handle.
  * @param speed The target speed magnitude (0 to STS_MAX_SPEED), compared as 32 bits.
  *              0 (STS_SPEED_NO_LIMIT) is not "slowest": in position mode it removes the speed limit, with
- *              either direction; in step mode it still moves the servo; in speed mode it stops the wheel,
+ *              either direction, and in step mode it does so too; in speed mode it stops the wheel,
  *              but not at once. See docs/design-decisions.md.
  * @param dir The desired rotation direction (STS_DIR_CCW or STS_DIR_CW), compared as 32 bits; any other
  *            value is rejected.

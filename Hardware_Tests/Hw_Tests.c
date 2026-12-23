@@ -39,12 +39,12 @@
 
 #define TARGET_TEST_SPEED      1000U  // steps/s
 #define MIN_SPEED              750U   // steps/s; below target to tolerate ramp-up averaging
-#define MAX_SPEED_MARGIN       150U   // upper bound = target + margin; catches uncapped runs while tolerating <100ms EMI bursts
+#define MAX_SPEED_MARGIN       150U   // upper bound = target + margin; catches moves that run without the limit
 #define TARGET_SLOW_ACCEL      10U    // lower register value = slower ramp on STS servos
-#define MIN_SLOW_MOVE_TIME_MS  1500U  // 2000-step move (1000→3000): measured 2662–2849 ms with accel=10 (200-run campaign); uncapped (accel=0) 427 ms measured; threshold sits midway
+#define MIN_SLOW_MOVE_TIME_MS  1500U  // 2000-step move (1000 to 3000): measured 2608 to 2619 ms with accel=10 and 427 ms with accel=0; threshold sits midway
 #define ACCEL_TRACE_SAMPLES    20U    // one sample per ACCEL_TRACE_PERIOD_MS covers the 8 s move timeout
 #define ACCEL_TRACE_PERIOD_MS  500U
-#define ACCEL_SLOW_MOVE_MS     3500U  // measured moves take 2673 to 2948 ms; longer ones are traced
+#define ACCEL_SLOW_MOVE_MS     3500U  // the move takes about 2610 ms; much longer ones are traced
 #define MOVING_TEST_TARGET     2000U  // mid-range stop position; avoids overshoot at the edge (position 0)
 
 
@@ -242,10 +242,9 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
     PREP_CHECK(STS_GetPresentPosition(servo, &start_pos), TEST_ID_PREP_SPEED, "Start position read failed");
     SEGGER_RTT_printf(0, ">> Start Pos: %d (should be ~%d)\n", start_pos, START_POS_OFFSET);
 
-/* 50ms idle gap before writing Goal Speed — historical mitigation. The
- * "intermittently ignores the speed cap" symptom was likely a state-coupling
- * artefact now addressed by the quiescence gate, making this delay probably
- * redundant; confirm by removal in a harness subtraction pass (#8). */
+/* 50 ms idle time before the goal speed write: an old mitigation for a speed cap that
+ * was sometimes ignored. Most likely the servo dropped the speed because the goal
+ * followed at once. The driver now keeps a gap, so this delay is probably redundant. */
     HAL_Delay(50U);
 
     PREP_CHECK(STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW), TEST_ID_PREP_SPEED,
@@ -297,10 +296,9 @@ static sts_result_t Test_Speed(sts_servo_t *servo) {
         }
         consecutive_errors = 0U;
 
-        /* Re-arm GOAL_SPEED every 100ms — historical mitigation for a suspected
-         * GOAL_SPEED corruption later traced to test-fixture state coupling, not
-         * UART EMI (0 retries across 240k transactions disproved the bus hypothesis);
-         * retained pending subtraction pass. */
+        /* Re-arm GOAL_SPEED every 100 ms: an old mitigation for a speed cap that did not
+         * hold. That was not UART corruption (0 retries across 240k transactions) but most
+         * likely a dropped speed write, see above. Kept until both are removed together. */
         uint32_t elapsed_ms = HAL_GetTick() - start_time;
         if (elapsed_ms - last_rearm_ms >= 100U) {
             PREP_CHECK(STS_SetTargetSpeed(servo, TARGET_TEST_SPEED, STS_DIR_CCW), TEST_ID_PREP_SPEED,
@@ -381,14 +379,13 @@ static sts_result_t Test_Accel(sts_servo_t *servo) {
     SEGGER_RTT_printf(0, ">> Hardware Accel Register: %d\n", hardware_accel_state);
     TEST_ASSERT(hardware_accel_state == TARGET_SLOW_ACCEL, 18, STS_ERR_HARDWARE, "Hardware rejected Acceleration write!");
 
-    /* GOAL_SPEED must stay 0 (already set above).  On STS servos, GOAL_SPEED != 0
-     * enables constant-speed mode and suppresses the ACCELERATION profile entirely;
-     * at GOAL_SPEED=1000 the 2000-step move measured ~2013ms (specific to that cap —
-     * a different speed limit gives a different time; ACCEL-independence unverified).
-     * With GOAL_SPEED=0, the ACCEL ramp is active: accel=10 measured 2662–2849ms
-     * (200-run campaign, 2000-step move); if ACCEL is zero the servo runs uncapped
-     * (427 ms measured), which MIN_SLOW_MOVE_TIME_MS catches. */
-    /* goal_speed in [Accel] log: 0 = accel profile active (2662–2849ms, accel=10), non-zero = constant-speed (~2013ms at cap=1000) */
+    /* GOAL_SPEED must stay 0 (already set above) so that the ramp alone sets the time.
+     * A speed limit does not switch the ramp off: a recorded move with accel=10 ramped
+     * up, held 1000 steps/s and ramped down. With accel=0 and no limit the move takes
+     * 427 ms, which MIN_SLOW_MOVE_TIME_MS catches. */
+    /* goal_speed in the [Accel] log is the register, not the limit in force: a dropped
+     * speed reads back as written. The move takes about 2610 ms; about 2790 ms means the
+     * limit of 1000 from the speed test was still in force. */
     ASSERT_QUIESCENT(servo, "Accel", 35);
     PREP_CHECK(STS_SetTargetPosition(servo, TARGET_POS_TEST), TEST_ID_PREP_ACCEL, "Move command failed");
 

@@ -78,12 +78,31 @@ The acceleration-timing test failed or skipped intermittently for several weeks.
 2. Corrected skip accounting showed that 80 of 100 baseline runs were skipped, making the anomaly the dominant behaviour rather than an occasional failure.
 3. Skip telemetry showed every skipped run began at position `4095`. The fixture homed to `0`, the encoder wrap boundary, and its one-sided settle check could exit while the servo was still moving. The servo then coasted through `0` and stopped at `4095`.
 4. Moving the home target to mid-range reduced the skip rate from 80/100 to 4/30.
-5. The remaining failures were traced to inherited motion state. `Test_Accel` did not reset `GOAL_SPEED`, and a non-zero inherited value selects constant-speed behaviour. Residual motion also produced false arrival readings.
+5. The remaining failures were traced to inherited motion state. `Test_Accel` did not reset `GOAL_SPEED`, and a non-zero inherited value limits the speed of the move. Residual motion also produced false arrival readings.
 6. Explicit register resets, mid-range homing, double-read arrival confirmation, and a quiescence gate produced zero skips across 200 final runs.
 
-The quiescence gate found the servo still moving at 160 of 600 gate entries, preventing those timed moves from beginning against residual motion. A smaller start-position-dependent timing offset remains in the final data. It is benign at the current operating point, does not affect pass or fail results, and is documented rather than claimed resolved.
+The quiescence gate found the servo still moving at 160 of 600 gate entries, preventing those timed moves from beginning against residual motion. A smaller start-position-dependent timing offset remains in the final data. It does not affect pass or fail results.
 
 The full investigation is recorded in [issue #8](https://github.com/grish98/Feetech_Stm32/issues/8).
+
+### Follow-up: the remaining offset
+
+The likely cause of that offset was found later. The servo can acknowledge a write and still drop it when another write follows at once (see [design decisions](design-decisions.md#transactions)), and the suite sent several writes that way. Two cases show in what it prints, because the next move then runs with the old setting:
+
+- Goal speed 0 was written twice between the speed test and the acceleration move, each time with another write shortly after it. When both were dropped, the limit of 1000 steps/s from the speed test stayed in force.
+- Acceleration 0 was written directly before a torque off. When it was dropped, the slow ramp of the acceleration test stayed in force.
+
+| Printed result | Old setting still in force | 80 runs without the driver's gap | 20 runs with it |
+| --- | --- | --- | --- |
+| Acceleration move takes 2784 to 2806 ms, not 2608 to 2630 ms | Limit of 1000 steps/s | 28 | 0 |
+| Torque-off move covers 112 to 117 steps in 0.5 s, not about 2000 | Slow ramp | 60 | 0 |
+| Torque-off move covers 470 to 473 steps in 0.5 s | Limit of 1000 steps/s | 6 | 0 |
+
+The 6 runs in the last row are all among the 28 in the first. In total 66 of the 80 runs had at least one dropped write, and all 66 passed: the suite reads the registers back, and they hold the new value, but it does not check the moves closely enough to notice. All 100 runs used today's arrival tolerance of 25 steps.
+
+The [log of an earlier 200-run campaign](https://github.com/user-attachments/files/32411134/18-09-2026-FallTimes.txt), recorded with a narrower tolerance, shows the same two groups: 140 acceleration moves took 2662 to 2673 ms and 60 took 2849 to 2860 ms. The 60 slow ones started at position 999 or 1000, and 139 of the others at 998. That made the offset look as if it depended on the start position. The old limit would explain both, because it also applied to the move to the start position.
+
+For the acceleration move, calculation gives about 2605 ms without a speed limit and 2776 ms with a limit of 1000. A position trace of an earlier move, also with goal speed reading 0, shows it ramp up, hold about 1000 steps/s and ramp down. A speed limit therefore does not switch the acceleration ramp off, as this report used to say.
 
 ## Retraction: the turnaround transient
 
@@ -149,7 +168,7 @@ The report's other link under "Campaign logs" points to a rise-time CSV rather t
 
 Remaining Phase 1 evidence work is to link the tested firmware revision and complete campaign evidence, including the subsequent command/response capture, and document settled-low voltage and direct receiver-threshold margin. Existing captures may suffice; focused measurements are needed where evidence is missing. A further 200-run campaign is not required solely to document the completed functional gate. If electrical checks are deferred, record that acceptance-scope change explicitly.
 
-Phase 2 receive-state hardening and its campaign gate remain pending, followed by Phase 3 cleanup and its final gate. The phase gates require at least 50 runs each with zero failures, skips, retries, hard communication failures, or unexpected UART error state, expected response lengths/parsing, and move-time distributions within the established baseline band. Full-duplex adapter runtime validation remains in [issue #9](https://github.com/grish98/Feetech_Stm32/issues/9).
+Phase 2 receive-state hardening and its campaign gate remain pending, followed by Phase 3 cleanup and its final gate. The phase gates require at least 50 runs each with zero failures, skips, retries, hard communication failures, or unexpected UART error state, expected response lengths/parsing, and move-time distributions within the established baseline band. That band was recorded with a narrower arrival tolerance and before the driver kept a gap after motion writes, so it includes moves with a dropped speed write and has to be recorded again before the next gate. A pass alone does not rule out dropped writes (see [the follow-up](#follow-up-the-remaining-offset)). Full-duplex adapter runtime validation remains in [issue #9](https://github.com/grish98/Feetech_Stm32/issues/9).
 
 Multi-servo operation, deployment cable lengths, sustained high-current motor operation, and supply/environmental variation remain separate qualification work. Response-delay measurement is needed if a specific timing guarantee is relied upon; the current report establishes none.
 
