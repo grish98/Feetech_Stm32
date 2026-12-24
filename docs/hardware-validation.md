@@ -7,7 +7,7 @@ Validation evidence for the STM32F103 port, including historical campaigns drive
 | Item | Value |
 | --- | --- |
 | MCU | STM32F103CBTx, USART2 |
-| Servo | Feetech STS3215 |
+| Servo | Feetech STS3215-HS |
 | Bus | 1 Mbaud, 8 data bits, no parity, 1 stop bit |
 | Wiring | Direct half-duplex, servo DATA to PA2, STM32 HDSEL mode |
 | Reception | DMA with UART IDLE-line framing |

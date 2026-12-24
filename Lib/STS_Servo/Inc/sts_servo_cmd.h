@@ -71,6 +71,11 @@ typedef enum {
  * @brief Enables or disables motor torque output.
  * @param servo Pointer to an initialised servo handle.
  * @param enable 0 to disable (free spin) or 1 to enable torque. Any other value is rejected, compared as 32 bits.
+ * @note In speed and PWM mode torque off alone is not a lasting stop: the goal speed or PWM stays in the servo,
+ *       and the next torque on starts the motor with it. Set the speed or PWM to 0 first, then turn torque off,
+ *       even if the first call failed. See docs/design-decisions.md.
+ * @note The target command of the active mode turns torque on by itself, in speed and PWM mode even with 0, so
+ *       a 0 sent after torque off turns it on again.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
@@ -86,12 +91,17 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
  *       argument errors send nothing. Read-back advice: see the file header.
  * @note The driver keeps no record of the mode. Call the target function that matches the mode the
  *       servo is in: STS_SetTargetPosition and STS_SetTargetStep write the same register.
+ * @note A change to another mode makes the servo clear goal speed and acceleration. In position and step mode
+ *       the next move then has no speed limit and no ramp: once the mode is confirmed, set both again. In
+ *       speed mode a goal speed starts the wheel, even if torque was off.
+ * @note Selecting the same mode again keeps both, so in speed mode a goal speed left in the servo starts the
+ *       wheel at the next torque on: write 0 first.
  * @note For STS_MODE_PWM the goal PWM (0x2C) is written to 0 first, so a value left there cannot start the
- *       motor at the next torque on, and selecting PWM mode again stops a running motor. If that write fails,
- *       its error is returned and the mode is not written. STS_ERR_HARDWARE is not such a failure: the mode is
- *       still written, and its result is returned. A broadcast handle gets no replies, so a servo that
- *       missed the clear goes unnoticed. If the millisecond clock has stopped, STS_ERR_CLOCK means the mode
- *       is not written, but the 0 may have been.
+ *       motor at the next torque on. Selecting PWM mode again stops a running motor, and turns torque on if it
+ *       was off. If the write of the 0 fails, its error is returned and the mode is not written.
+ *       STS_ERR_HARDWARE is not such a failure: the mode is still written, and its result is returned. A
+ *       broadcast handle gets no replies, so a servo that missed the clear goes unnoticed. If the millisecond
+ *       clock has stopped, STS_ERR_CLOCK means the mode is not written, but the 0 may have been.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
 sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode);
@@ -100,6 +110,7 @@ sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode);
  * @brief Sets the absolute target position for the servo.
  * @param servo Pointer to an initialised servo handle.
  * @param position 0 to STS_MAX_POSITION, compared as 32 bits.
+ * @note Servo must be in Position Mode (Mode 0). Turns torque on if it is off.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
@@ -124,7 +135,8 @@ sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out);
 
 /**
  * @brief Sets the target speed and direction of the servo.
- * @note In Mode 1 (Speed) and 3 (Step), dictates movement vector. In Mode 0 (Position), acts as a speed limit.
+ * @note In Mode 1 (Speed) it turns the wheel, and turns torque on if it is off, even with 0. In Mode 0
+ *       (Position) and 3 (Step) it is a speed limit.
  * @param servo Pointer to an initialized servo handle.
  * @param speed The target speed magnitude (0 to STS_MAX_SPEED), compared as 32 bits.
  *              0 (STS_SPEED_NO_LIMIT) is not "slowest": in position mode it removes the speed limit, with
@@ -152,7 +164,7 @@ sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration
 
 /**
  * @brief Commands the servo to move a relative number of steps.
- * @note Servo must be in Step Mode (Mode 3).
+ * @note Servo must be in Step Mode (Mode 3). Turns torque on if it is off.
  * @param servo Pointer to an initialized servo handle.
  * @param steps Number of relative steps to execute (0 to STS_MAX_STEP), compared as 32 bits.
  * @param dir The direction of rotation (STS_DIR_CW or STS_DIR_CCW), compared as 32 bits; any other value
@@ -165,7 +177,7 @@ sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir)
 
 /**
  * @brief Sets the open-loop PWM duty cycle (effort) applied to motor coils.
- * @note Servo must be in PWM Mode (Mode 2).
+ * @note Servo must be in PWM Mode (Mode 2). Turns torque on if it is off, even with 0.
  * @param servo Pointer to an initialized servo handle.
  * @param pwm Raw PWM effort value (0 to STS_MAX_PWM), compared as 32 bits.
  * @param dir The direction to apply force (STS_DIR_CW or STS_DIR_CCW), compared as 32 bits; any other
