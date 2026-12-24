@@ -140,5 +140,5 @@ typedef enum {
     STS_MODE_POSITION = 0U, /**< Absolute position control via PID. Every move brings its own speed limit and ramp. */
     STS_MODE_SPEED    = 1U, /**< Continuous rotation velocity control. Position and step moves return STS_ERR_MODE. */
     STS_MODE_PWM      = 2U, /**< Open-loop voltage control. PID is disabled; servo acts as a standard DC motor. */
-    STS_MODE_STEP     = 3U  /**< Relative position control. Moves a specified number of steps from the current location. */
+    STS_MODE_STEP     = 3U  /**< Relative position control. Moves a specified number of steps from where the servo rests. */
 } sts_operating_mode_t;

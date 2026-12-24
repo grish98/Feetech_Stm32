@@ -103,6 +103,8 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
  *       STS_SetTargetStep bring their own; a goal written alone then has no speed limit and no ramp. In speed
  *       mode a goal speed starts the wheel, even if torque was off.
  * @note Selecting the same mode again keeps both.
+ * @note A change of mode can release the axis: from step to position mode the servo turned torque off by itself
+ *       (3 of 3; other changes with torque on were not checked). Support a load and turn torque off before it.
  * @note For STS_MODE_PWM the goal PWM (0x2C) is written to 0 first, so a value left there cannot start the
  *       motor at the next torque on. Selecting PWM mode again stops a running motor, and turns torque on if it
  *       was off. If the write of the 0 fails, its error is returned and the mode is not written.
@@ -126,6 +128,9 @@ sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode);
  * @note Goal, limit and ramp go out in one write, so the servo gets all of them or none. They replace the
  *       values from before and stay until the next move or change of mode. The goal time becomes 0. Turns
  *       torque on if it is off.
+ * @note May be called while the servo still moves: another goal or another limit counts at once (tried one at a
+ *       time). Before it turns back, the servo slows down with the ramp. A lower limit brakes much harder than the
+ *       ramp. Keep the ramp the same: another one was not tried in mid-move.
  * @note For a fast stream of goals, STS_Write16(servo, STS_REG_GOAL_POSITION, position) sends the goal alone. It
  *       checks neither the mode nor the position: compare the position with 0 and STS_MAX_POSITION yourself. It
  *       moves with the limit and ramp the servo holds, and after a loss of power there are none. When to send
@@ -139,6 +144,7 @@ sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position, uint32
 /**
  * @brief Reads the current actual position from the servo.
  * @note In Step Mode (Mode 3) it is not a place but the steps still to go, about 0 at rest, with bit 15 as direction.
+ *       After a change to position mode wait a few milliseconds: the register took up to 0.9 ms to show the place.
  * @param servo Pointer to an initialised servo handle.
  * @param[out] position_out Pointer to store the 16-bit position.
  * @return sts_result_t STS_OK on success, or specific error code.
@@ -190,6 +196,8 @@ sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration
  * @brief Moves the servo by a number of steps, with a speed limit and a ramp of its own.
  * @note Servo must be in Step Mode (Mode 3). Speed limit, ramp, mode check, the single write and torque: as for
  *       STS_SetTargetPosition.
+ * @note A step sent while the servo still moves is added to what is left of the one before (tried in the same
+ *       direction and with the same limit only).
  * @param servo Pointer to an initialized servo handle.
  * @param steps Number of relative steps to execute (0 to STS_MAX_STEP), compared as 32 bits.
  * @param dir The direction of rotation (STS_DIR_CW or STS_DIR_CCW), compared as 32 bits; any other value

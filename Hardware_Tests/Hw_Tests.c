@@ -44,7 +44,7 @@
 /* Written before a timed move, which brings other values: if these stay in force, the test fails. */
 #define OLD_TEST_SPEED         2000U
 #define OLD_ACCEL              STS_MAX_ACCELERATION
-#define MIN_SLOW_MOVE_TIME_MS  1500U  // 2000-step move (1000 to 3000): measured 2608 to 2619 ms with accel=10 and 427 ms with accel=0; threshold sits midway
+#define MIN_SLOW_MOVE_TIME_MS  1500U  // 2000-step move (1000 to 3000): measured 2607 to 2630 ms with accel=10 and 427 ms with accel=0; threshold sits midway
 #define ACCEL_TRACE_SAMPLES    20U    // one sample per ACCEL_TRACE_PERIOD_MS covers the 8 s move timeout
 #define ACCEL_TRACE_PERIOD_MS  500U
 #define ACCEL_SLOW_MOVE_MS     3500U  // the move takes about 2610 ms; much longer ones are traced
