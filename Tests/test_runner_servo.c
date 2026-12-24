@@ -133,7 +133,7 @@ int main(void) {
     RUN_TEST(test_STS_GetPresentPosition_Endianness);
     RUN_TEST(test_STS_SetTargetPosition_Hardware_Fault);
     RUN_TEST(test_STS_SetTargetPosition_Out_Of_Range);
-    RUN_TEST(test_STS_SetTargetPosition_Broadcast_No_Wait);
+    RUN_TEST(test_STS_Goal_Alone_Broadcast_No_Wait);
     RUN_TEST(test_STS_GetPresentPosition_Fragmented_Packet);
     RUN_TEST(test_STS_GetPresentPosition_Bad_Checksum);
     RUN_TEST(test_STS_GetPresentPosition_Zero_Length_Fault);
@@ -451,6 +451,16 @@ int main(void) {
     RUN_TEST(test_STS_Torque_On_Never_Starts_The_Motor_When_A_Packet_Is_Lost);
     RUN_TEST(test_STS_Torque_On_Keeps_The_Gap_Around_The_0);
     RUN_TEST(test_STS_Torque_On_Stopped_Clock);
+    RUN_TEST(test_STS_Move_Carries_Its_Limit_And_Ramp);
+    RUN_TEST(test_STS_Move_Refuses_A_Limit_Or_Ramp_Of_0_Or_Out_Of_Range);
+    RUN_TEST(test_STS_Move_Not_Sent_In_Another_Mode);
+    RUN_TEST(test_STS_Move_Not_Sent_Without_The_Mode);
+    RUN_TEST(test_STS_Move_Whole_Or_Not_At_All_And_Sent_Once);
+    RUN_TEST(test_STS_Move_When_Servo_Flags_Fault);
+    RUN_TEST(test_STS_Move_Refuses_Broadcast);
+    RUN_TEST(test_STS_Move_Keeps_The_Gap);
+    RUN_TEST(test_STS_Move_Stopped_Clock);
+    RUN_TEST(test_STS_Speed_And_Acceleration_Take_0_And_The_Names);
 
     return UNITY_END();
 }

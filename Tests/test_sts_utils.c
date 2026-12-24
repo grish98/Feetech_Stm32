@@ -195,7 +195,6 @@ sts_result_t mock_script_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
 }
 
 sts_result_t mock_script_rx(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout_ms) {
-    (void)timeout_ms;
     if (bus == NULL || bus->port_handle == NULL || data == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -203,6 +202,7 @@ sts_result_t mock_script_rx(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_
 
     mock_script_t *script = (mock_script_t *)bus->port_handle;
     script->rx_count++;
+    script->last_timeout_ms = timeout_ms;
 
     if (script->rx_fail_call != 0U && script->rx_count == script->rx_fail_call) {
         return script->rx_fail_result;

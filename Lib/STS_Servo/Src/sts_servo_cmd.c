@@ -29,7 +29,7 @@ static sts_result_t torque_on(sts_servo_t *servo, uint8_t verified) {
         return res;
     }
     if (mode > (uint8_t)STS_MODE_STEP) {
-        return STS_ERR_VERIFY;
+        return STS_ERR_MODE;
     }
 
     if (mode == (uint8_t)STS_MODE_SPEED || mode == (uint8_t)STS_MODE_PWM) {
@@ -80,15 +80,40 @@ sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode) {
     return STS_Write8(servo, STS_REG_OPERATION_MODE, (uint8_t)mode);
 }
 
-sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position) {
+/* The casts below turn the two names into the 0 that the registers want. In a 16-bit variable they become 0, which is refused. */
+_Static_assert((uint16_t)STS_SPEED_NO_LIMIT == 0U && (uint16_t)STS_ACCEL_NO_RAMP == 0U, "no limit and no ramp are 0 in the servo");
+_Static_assert(STS_SPEED_NO_LIMIT != STS_ACCEL_NO_RAMP, "limit and ramp swapped must be refused, not run without a limit");
+
+/* 0 is refused: a limit left out by mistake must not become a move at full speed. */
+static uint8_t limits_are_valid(uint32_t speed_limit, uint32_t acceleration) {
+    uint8_t speed_ok = (speed_limit == STS_SPEED_NO_LIMIT || (speed_limit != 0U && speed_limit <= STS_MAX_SPEED)) ? 1U : 0U;
+    uint8_t accel_ok = (acceleration == STS_ACCEL_NO_RAMP || (acceleration != 0U && acceleration <= STS_MAX_ACCELERATION)) ? 1U : 0U;
+    return (speed_ok != 0U && accel_ok != 0U) ? 1U : 0U;
+}
+
+/* In speed mode this write turns the wheel, and in position mode a step is a place: the servo has to be in the right mode. */
+static sts_result_t move_in_mode(sts_servo_t *servo, sts_operating_mode_t needed, uint16_t goal, uint32_t speed_limit,
+                                 uint32_t acceleration) {
+    uint8_t mode = 0xFFU;   /* no valid mode */
+    sts_result_t res = sts_read8_any_status(servo, STS_REG_OPERATION_MODE, &mode);
+    if (res != STS_OK) {
+        return res;
+    }
+    if (mode != (uint8_t)needed) {
+        return STS_ERR_MODE;
+    }
+    return sts_write_move(servo, (uint8_t)acceleration, goal, (uint16_t)speed_limit);
+}
+
+sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position, uint32_t speed_limit, uint32_t acceleration) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
-    if (position > STS_MAX_POSITION) {
+    if (position > STS_MAX_POSITION || limits_are_valid(speed_limit, acceleration) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    return STS_Write16(servo, STS_REG_GOAL_POSITION, (uint16_t)position);
+    return move_in_mode(servo, STS_MODE_POSITION, (uint16_t)position, speed_limit, acceleration);
 }
 
 sts_result_t STS_GetPresentPosition(sts_servo_t *servo, uint16_t *position_out) {
@@ -108,7 +133,7 @@ sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, uint32_t dir
         return STS_ERR_NULL_PTR;
     }
 
-    if (speed > STS_MAX_SPEED || direction_is_valid(dir) == 0U) {
+    if ((speed > STS_MAX_SPEED && speed != STS_SPEED_NO_LIMIT) || direction_is_valid(dir) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
@@ -139,7 +164,7 @@ sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
-    if (acceleration > STS_MAX_ACCELERATION) {
+    if (acceleration > STS_MAX_ACCELERATION && acceleration != STS_ACCEL_NO_RAMP) {
         return STS_ERR_INVALID_PARAM;
     }
     return STS_Write8(servo, STS_REG_ACCELERATION, (uint8_t)acceleration);
@@ -159,17 +184,17 @@ sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, uint32_t dir) {
     return STS_Write16(servo, STS_REG_GOAL_PWM, (uint16_t)(pwm | dir_bit));
 }
 
-sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir) {
+sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir, uint32_t speed_limit, uint32_t acceleration) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
 
-    if (steps > STS_MAX_STEP || direction_is_valid(dir) == 0U) {
+    if (steps > STS_MAX_STEP || direction_is_valid(dir) == 0U || limits_are_valid(speed_limit, acceleration) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
     uint16_t reg_val = (uint16_t)steps | ((uint16_t)dir * STS_SPEED_DIRECTION_BIT);
-    return STS_Write16(servo, STS_REG_GOAL_POSITION, reg_val);
+    return move_in_mode(servo, STS_MODE_STEP, reg_val, speed_limit, acceleration);
 }
 
 sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint32_t limit) {

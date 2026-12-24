@@ -525,6 +525,28 @@ sts_result_t STS_Read16(sts_servo_t *servo, uint8_t reg_addr, uint16_t *value_ou
     return res;
 }
 
+sts_result_t sts_write_move(sts_servo_t *servo, uint8_t acceleration, uint16_t goal, uint16_t speed_limit) {
+    uint8_t params[] = {
+        STS_REG_ACCELERATION, acceleration,
+        (uint8_t)(goal & 0xFFU), (uint8_t)(goal >> 8U),
+        0U, 0U,   /* goal time */
+        (uint8_t)(speed_limit & 0xFFU), (uint8_t)(speed_limit >> 8U)
+    };
+
+    sts_cmd_t cmd = {
+        .instruction      = STS_INST_WRITE,
+        .tx_params        = params,
+        .tx_param_len     = (uint16_t)sizeof(params),
+        .expected_rx_len  = STS_ACK_BASE_LEN,
+        .rx_params_out    = NULL,
+        .rx_params_size   = 0U,
+        .rx_param_len_out = NULL,
+        .timeout_ms      = STS_DEFAULT_TIMEOUT_MS
+    };
+
+    return sts_execute_command(servo, &cmd);
+}
+
 /* ==========================================================================
  * VERIFIED WRITES
  * ========================================================================== */

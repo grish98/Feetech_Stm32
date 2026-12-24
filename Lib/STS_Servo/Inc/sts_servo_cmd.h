@@ -13,12 +13,13 @@
  * for bus and servo initialisation.
  *
  * The engine never retries a write: the unverified Set functions and STS_SetID
- * make one attempt. If the command was sent and the call fails, the outcome is
+ * send it once. If the command was sent and the call fails, the outcome is
  * unknown; argument errors send nothing. Read back where it matters. The verified
  * functions at the end of this header do the confirming: they read the register
  * back (STS_SetIDVerified pings the new ID instead), and the verified group
  * re-sends an absolute register once when the read-back differs or fails.
- * Get functions are retried up to bus->max_read_retries times.
+ * Get functions are retried up to bus->max_read_retries times, and so is the
+ * mode read with which torque on and the position and step moves begin.
  *
  * A write waits up to 2 ms if it follows a goal, step, speed, acceleration or PWM
  * write to the same servo: goal, speed and acceleration writes were seen to be
@@ -49,8 +50,10 @@
 #define STS_MAX_STEP          32767U /**< Maximum relative steps */
 #define STS_MAX_TORQUE        1000U  /**< Maximum dynamic torque limit */
 
-#define STS_SPEED_NO_LIMIT    0U     /**< Goal speed 0: no speed limit in position and step mode; stops the wheel in speed mode */
-#define STS_ACCEL_NO_RAMP     0U     /**< Acceleration 0: no ramp in position mode; in speed mode the servo still ramps */
+/* For arguments only: the driver writes 0 for them, so compare a register that was read back with 0 (the goal
+ * speed without bit 15, its direction). They differ, so that each is rejected in the other's place. */
+#define STS_SPEED_NO_LIMIT    0x10000U /**< No speed limit in position and step mode; stops the wheel in speed mode */
+#define STS_ACCEL_NO_RAMP     0x20000U /**< No ramp in position and step mode; in speed mode the servo still ramps */
 
 #define EEPROM_UNLOCK         0U     /**< EEPROM write protection disabled */
 #define EEPROM_LOCK           1U     /**< EEPROM write protection enabled */
@@ -76,7 +79,7 @@ typedef enum {
  *       torque on, not before; a motor already turning in these modes stops, in speed mode not at once (see
  *       STS_SetTargetSpeed). In position and step mode no goal is written. See docs/design-decisions.md.
  * @note Enable 1 needs the servo's reply: a broadcast handle returns STS_ERR_INVALID_PARAM with nothing sent. If
- *       the mode cannot be read or is unknown (STS_ERR_VERIFY), if the 0 fails, or with STS_ERR_CLOCK, torque on
+ *       the mode cannot be read or is unknown (STS_ERR_MODE), if the 0 fails, or with STS_ERR_CLOCK, torque on
  *       is not sent. The servo is then as it was, or torque is on with the motor at rest, because the 0 turns
  *       torque on. STS_ERR_HARDWARE is no such failure: torque on was sent, and the servo flags a fault.
  * @note The target command of the active mode turns torque on by itself, in speed and PWM mode even with 0, so
@@ -94,11 +97,11 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
  *             value is rejected.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
- * @note The driver keeps no record of the mode. Call the target function that matches the mode the
- *       servo is in: STS_SetTargetPosition and STS_SetTargetStep write the same register.
- * @note A change to another mode makes the servo clear goal speed and acceleration. In position and step mode
- *       the next move then has no speed limit and no ramp: once the mode is confirmed, set both again. In
- *       speed mode a goal speed starts the wheel, even if torque was off.
+ * @note The driver keeps no record of the mode. STS_SetTargetPosition and STS_SetTargetStep read it from the
+ *       servo before they move it. STS_SetTargetSpeed and STS_SetTargetPWM do not: call the one that fits the mode.
+ * @note A change to another mode makes the servo clear goal speed and acceleration. STS_SetTargetPosition and
+ *       STS_SetTargetStep bring their own; a goal written alone then has no speed limit and no ramp. In speed
+ *       mode a goal speed starts the wheel, even if torque was off.
  * @note Selecting the same mode again keeps both.
  * @note For STS_MODE_PWM the goal PWM (0x2C) is written to 0 first, so a value left there cannot start the
  *       motor at the next torque on. Selecting PWM mode again stops a running motor, and turns torque on if it
@@ -111,18 +114,31 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
 sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode);
 
 /**
- * @brief Sets the absolute target position for the servo.
+ * @brief Moves the servo to an absolute position, with a speed limit and a ramp of its own.
  * @param servo Pointer to an initialised servo handle.
  * @param position 0 to STS_MAX_POSITION, compared as 32 bits.
- * @note Servo must be in Position Mode (Mode 0). Turns torque on if it is off.
- * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
- *       argument errors send nothing. Read-back advice: see the file header.
+ * @param speed_limit 1 to STS_MAX_SPEED in steps per second, or STS_SPEED_NO_LIMIT, compared as 32 bits.
+ * @param acceleration The ramp: 1 to STS_MAX_ACCELERATION, or STS_ACCEL_NO_RAMP, compared as 32 bits.
+ * @note A speed limit or ramp of 0 is rejected: one left out by mistake must not become a move at full speed.
+ * @note Servo must be in Position Mode (Mode 0). The driver reads the mode first. In another mode it returns
+ *       STS_ERR_MODE, and if the read fails, the error of the read; the servo then gets no write. A broadcast
+ *       handle returns STS_ERR_INVALID_PARAM with nothing sent.
+ * @note Goal, limit and ramp go out in one write, so the servo gets all of them or none. They replace the
+ *       values from before and stay until the next move or change of mode. The goal time becomes 0. Turns
+ *       torque on if it is off.
+ * @note For a fast stream of goals, STS_Write16(servo, STS_REG_GOAL_POSITION, position) sends the goal alone. It
+ *       checks neither the mode nor the position: compare the position with 0 and STS_MAX_POSITION yourself. It
+ *       moves with the limit and ramp the servo holds, and after a loss of power there are none. When to send
+ *       the full call in between: see docs/design-decisions.md.
+ * @note The mode read is retried like any read; the move is sent once, never retried. If it was sent and the call
+ *       fails, the outcome is unknown; argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position);
+sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position, uint32_t speed_limit, uint32_t acceleration);
 
 /**
  * @brief Reads the current actual position from the servo.
+ * @note In Step Mode (Mode 3) it is not a place but the steps still to go, about 0 at rest, with bit 15 as direction.
  * @param servo Pointer to an initialised servo handle.
  * @param[out] position_out Pointer to store the 16-bit position.
  * @return sts_result_t STS_OK on success, or specific error code.
@@ -140,12 +156,13 @@ sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out);
 /**
  * @brief Sets the target speed and direction of the servo.
  * @note In Mode 1 (Speed) it turns the wheel, and turns torque on if it is off, even with 0. In Mode 0
- *       (Position) and 3 (Step) it is a speed limit.
+ *       (Position) and 3 (Step) it is a speed limit, but only until the next STS_SetTargetPosition or
+ *       STS_SetTargetStep, which bring their own. To move slower, give the lower limit with the move.
  * @param servo Pointer to an initialized servo handle.
- * @param speed The target speed magnitude (0 to STS_MAX_SPEED), compared as 32 bits.
- *              0 (STS_SPEED_NO_LIMIT) is not "slowest": in position mode it removes the speed limit, with
- *              either direction, and in step mode it does so too; in speed mode it stops the wheel, but not
- *              at once. Stop with STS_DIR_CCW: a stop with STS_DIR_CW was not tried. See
+ * @param speed The target speed magnitude (0 to STS_MAX_SPEED, or STS_SPEED_NO_LIMIT), compared as 32 bits.
+ *              0 and STS_SPEED_NO_LIMIT do the same, which is not "slowest": in position mode they remove the
+ *              speed limit, with either direction, and in step mode too; in speed mode they stop the wheel, but
+ *              not at once. Stop with STS_DIR_CCW: a stop with STS_DIR_CW was not tried. See
  *              docs/design-decisions.md.
  * @param dir The desired rotation direction (STS_DIR_CCW or STS_DIR_CW), compared as 32 bits; any other
  *            value is rejected.
@@ -158,9 +175,11 @@ sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, uint32_t dir
 /**
  * @brief Sets the acceleration profile for servo movements.
  * @param servo Pointer to an initialized servo handle.
- * @param acceleration The acceleration rate (0 to STS_MAX_ACCELERATION), compared as 32 bits.
- *                     0 (STS_ACCEL_NO_RAMP) is not "gentlest": in position mode it removes the ramp;
- *                     in speed mode the servo still ramps. See docs/design-decisions.md.
+ * @param acceleration The acceleration rate (0 to STS_MAX_ACCELERATION, or STS_ACCEL_NO_RAMP), compared as
+ *                     32 bits. 0 and STS_ACCEL_NO_RAMP do the same, which is not "gentlest": in position mode
+ *                     they remove the ramp; in speed mode the servo still ramps. See docs/design-decisions.md.
+ * @note In Mode 0 (Position) and 3 (Step) it lasts only until the next STS_SetTargetPosition or
+ *       STS_SetTargetStep, which bring their own.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
@@ -168,17 +187,22 @@ sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, uint32_t dir
 sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration);
 
 /**
- * @brief Commands the servo to move a relative number of steps.
- * @note Servo must be in Step Mode (Mode 3). Turns torque on if it is off.
+ * @brief Moves the servo by a number of steps, with a speed limit and a ramp of its own.
+ * @note Servo must be in Step Mode (Mode 3). Speed limit, ramp, mode check, the single write and torque: as for
+ *       STS_SetTargetPosition.
  * @param servo Pointer to an initialized servo handle.
  * @param steps Number of relative steps to execute (0 to STS_MAX_STEP), compared as 32 bits.
  * @param dir The direction of rotation (STS_DIR_CW or STS_DIR_CCW), compared as 32 bits; any other value
  *            is rejected.
- * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
- *       argument errors send nothing. Read-back advice: see the file header.
+ * @param speed_limit 1 to STS_MAX_SPEED in steps per second, or STS_SPEED_NO_LIMIT, compared as 32 bits.
+ * @param acceleration The ramp: 1 to STS_MAX_ACCELERATION, or STS_ACCEL_NO_RAMP, compared as 32 bits.
+ * @note The mode read is retried like any read; the step is sent once, never retried. After STS_ERR_MODE,
+ *       STS_ERR_CLOCK and argument errors the servo got no step. After STS_ERR_HARDWARE it got it and flags a
+ *       fault. After any other error it may have got it: do not simply repeat the call, or it may move twice.
+ *       How to find out: see docs/design-decisions.md.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
-sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir);
+sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir, uint32_t speed_limit, uint32_t acceleration);
 
 /**
  * @brief Sets the open-loop PWM duty cycle (effort) applied to motor coils.
@@ -272,8 +296,9 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
  * Write, then read the register back. Torque enable, mode and torque limit are absolute, so a mismatch or a
  * failed read-back is followed by one re-send and one more read-back. Results: STS_OK confirmed;
  * STS_ERR_HARDWARE confirmed, but the servo flags a fault in its status byte (no re-send);
- * STS_ERR_VERIFY not confirmed; otherwise the failing read-back's code, an argument error (nothing sent, no
- * re-send) or STS_ERR_CLOCK (register not written, no re-send). A lost acknowledgement still counts in
+ * STS_ERR_VERIFY not confirmed; STS_ERR_MODE torque on not sent, unknown mode; otherwise the failing
+ * read-back's code, an argument error (nothing sent, no re-send) or STS_ERR_CLOCK (register not written, no
+ * re-send). A lost acknowledgement still counts in
  * hard_failures when the read-back confirms the write.
  * The read-back follows the write at once. With the EEPROM unlocked a servo can stay silent while it saves the
  * value, about 39 ms for one setting measured. The result can then be an error although the value was taken:
