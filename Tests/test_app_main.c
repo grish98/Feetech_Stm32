@@ -34,6 +34,7 @@
 #define APP_RUN_RETRIES     2U        /* Required after the scan */
 #define APP_STRESS_RUNS     200U
 #define APP_ACK_LEN         6U
+#define APP_MODE_LEN        7U
 #define APP_LOG_SIZE        2048U
 #define APP_TX_RECORDS      64U
 #define APP_IDX_ID          2U
@@ -41,6 +42,7 @@
 #define APP_IDX_ADDRESS     5U
 #define APP_IDX_VALUE       6U
 #define APP_INST_PING       0x01U
+#define APP_INST_READ       0x02U
 #define APP_INST_WRITE      0x03U
 
 UART_HandleTypeDef huart2;
@@ -135,6 +137,8 @@ static uint8_t ack_write[APP_ACK_LEN];
 static uint8_t ack_bad_1[APP_ACK_LEN];
 static uint8_t ack_bad_servo[APP_ACK_LEN];
 static uint8_t ack_hw_servo[APP_ACK_LEN];
+static uint8_t mode_position[APP_MODE_LEN];
+static uint8_t mode_speed[APP_MODE_LEN];
 
 void setUp(void) {
     memset(app_log, 0, sizeof(app_log));
@@ -153,6 +157,10 @@ void setUp(void) {
     memcpy(ack_bad_servo, ack_servo, APP_ACK_LEN);
     ack_bad_servo[APP_ACK_LEN - 1U] ^= 0xFFU;
     simulate_servo_response(APP_SERVO_ID, STS_BIT_ERR_OVERHEAT, NULL, 0U, ack_hw_servo);
+    const uint8_t position = STS_MODE_POSITION;
+    const uint8_t speed    = STS_MODE_SPEED;
+    simulate_servo_response(APP_SERVO_ID, STS_STATUS_OK, &position, 1U, mode_position);
+    simulate_servo_response(APP_SERVO_ID, STS_STATUS_OK, &speed, 1U, mode_speed);
 }
 
 void tearDown(void) {
@@ -208,40 +216,59 @@ static void expect_started(uint32_t torque_tx) {
 /* Servo at ID 3: IDs 1 and 2 get a ping and one retry each; one log line per ID. */
 void test_App_Finds_Servo_With_One_Retry_Per_Ping(void) {
     const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
-                                  {ack_servo, APP_ACK_LEN, STS_OK}, {ack_write, APP_ACK_LEN, STS_OK} };
+                                  {ack_servo, APP_ACK_LEN, STS_OK}, {mode_position, APP_MODE_LEN, STS_OK},
+                                  {ack_write, APP_ACK_LEN, STS_OK} };
     const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID};
 
     TEST_ASSERT_EQUAL_INT(0, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
     expect_scan_pings(pings, sizeof(pings));
     expect_log(2U, "   ID 3: err=0\n>> Servo found at ID 3\n");
     TEST_ASSERT_EQUAL_UINT32(2U, delays_10ms);
-    expect_started(sizeof(pings));
+    expect_started(sizeof(pings) + 1U);
 }
 
 /* A corrupted first reply from the servo is recovered by the retry, logged once as found. */
 void test_App_Retry_Recovers_Corrupted_Reply(void) {
     const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
                                   {ack_bad_servo, APP_ACK_LEN, STS_OK}, {ack_servo, APP_ACK_LEN, STS_OK},
-                                  {ack_write, APP_ACK_LEN, STS_OK} };
+                                  {mode_position, APP_MODE_LEN, STS_OK}, {ack_write, APP_ACK_LEN, STS_OK} };
     const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID, APP_SERVO_ID};
 
     TEST_ASSERT_EQUAL_INT(0, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
     expect_scan_pings(pings, sizeof(pings));
     expect_log(2U, "   ID 3: err=0\n>> Servo found at ID 3\n");
-    expect_started(sizeof(pings));
+    expect_started(sizeof(pings) + 1U);
 }
 
 /* A servo reporting a fault (overheat) still answered: logged as found, without the invalid-reply suffix or wait. */
 void test_App_Hardware_Status_Counts_As_Found(void) {
     const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
-                                  {ack_hw_servo, APP_ACK_LEN, STS_OK}, {ack_write, APP_ACK_LEN, STS_OK} };
+                                  {ack_hw_servo, APP_ACK_LEN, STS_OK}, {mode_position, APP_MODE_LEN, STS_OK},
+                                  {ack_write, APP_ACK_LEN, STS_OK} };
     const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID};
 
     TEST_ASSERT_EQUAL_INT(0, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
     expect_scan_pings(pings, sizeof(pings));
     expect_log(2U, "   ID 3: err=10\n>> Servo found at ID 3\n");
     TEST_ASSERT_EQUAL_UINT32(2U, delays_10ms);
-    expect_started(sizeof(pings));
+    expect_started(sizeof(pings) + 1U);
+}
+
+/* Only the microcontroller restarted: the servo is still in speed mode with its old goal, which goes to 0 before torque
+ * comes on. */
+void test_App_Sets_Old_Speed_To_0_Before_Torque_On(void) {
+    const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
+                                  {ack_servo, APP_ACK_LEN, STS_OK}, {mode_speed, APP_MODE_LEN, STS_OK},
+                                  {ack_write, APP_ACK_LEN, STS_OK}, {ack_write, APP_ACK_LEN, STS_OK} };
+    const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID};
+    const uint8_t read_mode[]  = {APP_INST_READ, STS_REG_OPERATION_MODE, 1U};
+    const uint8_t speed_to_0[] = {APP_INST_WRITE, STS_REG_GOAL_SPEED, 0U, 0U};
+
+    TEST_ASSERT_EQUAL_INT(0, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
+    expect_scan_pings(pings, sizeof(pings));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(read_mode, &app_script.tx_log[sizeof(pings)][APP_IDX_INSTRUCTION], sizeof(read_mode));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(speed_to_0, &app_script.tx_log[sizeof(pings) + 1U][APP_IDX_INSTRUCTION], sizeof(speed_to_0));
+    expect_started(sizeof(pings) + 2U);
 }
 
 /* Nothing answers: every ID is pinged twice, then the no-reply halt message. */
@@ -279,15 +306,16 @@ void test_App_Halts_With_No_Valid_Reply_Message(void) {
 /* Torque enable is sent once and gets no reply: the app says so and halts before the stress run. */
 void test_App_Halts_When_Torque_Enable_Gets_No_Reply(void) {
     const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
-                                  {ack_servo, APP_ACK_LEN, STS_OK}, {NULL, 0U, STS_OK} };
+                                  {ack_servo, APP_ACK_LEN, STS_OK}, {mode_position, APP_MODE_LEN, STS_OK},
+                                  {NULL, 0U, STS_OK} };
     const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID};
 
     TEST_ASSERT_EQUAL_INT(1, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
     expect_scan_pings(pings, sizeof(pings));
     expect_log(2U, "   ID 3: err=0\n>> Servo found at ID 3\n"
                    ">> Torque enable failed (err=5). Stress run not started.\n");
-    TEST_ASSERT_EQUAL_UINT32(sizeof(pings) + 1U, tx_seen);
-    TEST_ASSERT_EQUAL_HEX8(STS_REG_TORQUE_ENABLE, app_script.tx_log[sizeof(pings)][APP_IDX_ADDRESS]);
+    TEST_ASSERT_EQUAL_UINT32(sizeof(pings) + 2U, tx_seen);
+    TEST_ASSERT_EQUAL_HEX8(STS_REG_TORQUE_ENABLE, app_script.tx_log[sizeof(pings) + 1U][APP_IDX_ADDRESS]);
     TEST_ASSERT_EQUAL_UINT32(0U, delays_50ms);
     TEST_ASSERT_EQUAL_UINT32(0U, stress_calls);
 }
@@ -295,13 +323,14 @@ void test_App_Halts_When_Torque_Enable_Gets_No_Reply(void) {
 /* The servo answers the torque enable with a fault status: the app reports that error and halts. */
 void test_App_Halts_When_Torque_Enable_Reports_Fault(void) {
     const mock_step_t steps[] = { {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK}, {NULL, 0U, STS_OK},
-                                  {ack_servo, APP_ACK_LEN, STS_OK}, {ack_hw_servo, APP_ACK_LEN, STS_OK} };
+                                  {ack_servo, APP_ACK_LEN, STS_OK}, {mode_position, APP_MODE_LEN, STS_OK},
+                                  {ack_hw_servo, APP_ACK_LEN, STS_OK} };
     const uint8_t pings[] = {1U, 1U, 2U, 2U, APP_SERVO_ID};
 
     TEST_ASSERT_EQUAL_INT(1, run_app(steps, (uint16_t)(sizeof(steps) / sizeof(steps[0]))));
     expect_log(2U, "   ID 3: err=0\n>> Servo found at ID 3\n"
                    ">> Torque enable failed (err=10). Stress run not started.\n");
-    TEST_ASSERT_EQUAL_UINT32(sizeof(pings) + 1U, tx_seen);
+    TEST_ASSERT_EQUAL_UINT32(sizeof(pings) + 2U, tx_seen);
     TEST_ASSERT_EQUAL_UINT32(0U, delays_50ms);
     TEST_ASSERT_EQUAL_UINT32(0U, stress_calls);
 }

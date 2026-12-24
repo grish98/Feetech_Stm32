@@ -71,13 +71,18 @@ typedef enum {
  * @brief Enables or disables motor torque output.
  * @param servo Pointer to an initialised servo handle.
  * @param enable 0 to disable (free spin) or 1 to enable torque. Any other value is rejected, compared as 32 bits.
- * @note In speed and PWM mode torque off alone is not a lasting stop: the goal speed or PWM stays in the servo,
- *       and the next torque on starts the motor with it. Set the speed or PWM to 0 first, then turn torque off,
- *       even if the first call failed. See docs/design-decisions.md.
+ * @note In speed and PWM mode the goal stays in the servo through a torque off, so with enable 1 the driver reads
+ *       the mode and writes 0 to that goal first: torque on does not start the motor. Send the speed or PWM after
+ *       torque on, not before; a motor already turning in these modes stops, in speed mode not at once (see
+ *       STS_SetTargetSpeed). In position and step mode no goal is written. See docs/design-decisions.md.
+ * @note Enable 1 needs the servo's reply: a broadcast handle returns STS_ERR_INVALID_PARAM with nothing sent. If
+ *       the mode cannot be read or is unknown (STS_ERR_VERIFY), if the 0 fails, or with STS_ERR_CLOCK, torque on
+ *       is not sent. The servo is then as it was, or torque is on with the motor at rest, because the 0 turns
+ *       torque on. STS_ERR_HARDWARE is no such failure: torque on was sent, and the servo flags a fault.
  * @note The target command of the active mode turns torque on by itself, in speed and PWM mode even with 0, so
  *       a 0 sent after torque off turns it on again.
- * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
- *       argument errors send nothing. Read-back advice: see the file header.
+ * @note Each write is sent once, never retried. If the command was sent and the call fails, the outcome is
+ *       unknown; argument errors send nothing. Read-back advice: see the file header.
  * @return sts_result_t STS_OK on success, or specific error code.
  */
 sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
@@ -94,8 +99,7 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
  * @note A change to another mode makes the servo clear goal speed and acceleration. In position and step mode
  *       the next move then has no speed limit and no ramp: once the mode is confirmed, set both again. In
  *       speed mode a goal speed starts the wheel, even if torque was off.
- * @note Selecting the same mode again keeps both, so in speed mode a goal speed left in the servo starts the
- *       wheel at the next torque on: write 0 first.
+ * @note Selecting the same mode again keeps both.
  * @note For STS_MODE_PWM the goal PWM (0x2C) is written to 0 first, so a value left there cannot start the
  *       motor at the next torque on. Selecting PWM mode again stops a running motor, and turns torque on if it
  *       was off. If the write of the 0 fails, its error is returned and the mode is not written.
@@ -140,8 +144,9 @@ sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out);
  * @param servo Pointer to an initialized servo handle.
  * @param speed The target speed magnitude (0 to STS_MAX_SPEED), compared as 32 bits.
  *              0 (STS_SPEED_NO_LIMIT) is not "slowest": in position mode it removes the speed limit, with
- *              either direction, and in step mode it does so too; in speed mode it stops the wheel,
- *              but not at once. See docs/design-decisions.md.
+ *              either direction, and in step mode it does so too; in speed mode it stops the wheel, but not
+ *              at once. Stop with STS_DIR_CCW: a stop with STS_DIR_CW was not tried. See
+ *              docs/design-decisions.md.
  * @param dir The desired rotation direction (STS_DIR_CCW or STS_DIR_CW), compared as 32 bits; any other
  *            value is rejected.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
@@ -233,8 +238,10 @@ sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out);
 
 /**
  * @brief Toggles the EEPROM write protection.
- * @note Must be unlocked (0) before modifying registers 0x00 to 0x20, 
- * and immediately locked (1) afterward to prevent flash corruption.
+ * @note Unlock (0) before changing a setting that has to survive a power-up (registers below 0x28), with the
+ *       motor at rest. After the write wait 50 ms, read the value back, then lock again (1).
+ * @note Writes register 0x33. On the tested servo 0x37 is the lock, and what a write to 0x33 does was not tried:
+ *       see docs/design-decisions.md.
  * @param servo Pointer to an initialized servo handle.
  * @param lock EEPROM_UNLOCK (zero) to unprotect; any other 32-bit value protects, as EEPROM_LOCK does.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
@@ -252,8 +259,9 @@ sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock);
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
  * @note servo->id becomes new_id only on STS_OK. The servo acknowledges from its old ID, then answers only
- *       at the new one. After any other result servo->id is unchanged, even if the change happened: use
- *       STS_SetIDVerified, or ping both IDs, to find out.
+ *       at the new one. After any other result servo->id is unchanged, even if the change happened: then
+ *       no call with this handle reaches the servo, not even torque off. To find out, wait 50 ms, then use
+ *       STS_SetIDVerified or ping both IDs: sooner, a ping of the old ID can get the late answer to the write.
  * @return sts_result_t STS_OK on success; STS_ERR_INVALID_PARAM, with nothing sent, for new_id 254 or above
  *         or a broadcast handle (a broadcast ID write would renumber every servo on the bus).
  */
@@ -267,12 +275,16 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
  * STS_ERR_VERIFY not confirmed; otherwise the failing read-back's code, an argument error (nothing sent, no
  * re-send) or STS_ERR_CLOCK (register not written, no re-send). A lost acknowledgement still counts in
  * hard_failures when the read-back confirms the write.
- * The read-back follows the write at once: how long a servo takes to answer after an EEPROM-area write
- * (mode, ID) has not been measured, so allow read retries for those.
+ * The read-back follows the write at once. With the EEPROM unlocked a servo can stay silent while it saves the
+ * value, about 39 ms for one setting measured. The result can then be an error although the value was taken:
+ * wait 50 ms, then read it back. For an ID, ping the new one and, if it answers, set servo->id to it. Lock the
+ * EEPROM after that. See docs/design-decisions.md.
  * @{
  */
 
-/** @brief STS_SetTorqueEnable, confirmed by reading 0x28 back; re-sent once if needed. */
+/** @brief STS_SetTorqueEnable, confirmed by reading 0x28 back; re-sent once if needed. With enable 1 in speed or
+ *         PWM mode the 0 in the goal is confirmed first; if it is not, torque on is not sent. The second try
+ *         starts with the mode again. After STS_ERR_CLOCK the 0 may have been written. */
 sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable);
 
 /** @brief STS_SetOperatingMode, confirmed by reading 0x21 back; re-sent once if needed. For STS_MODE_PWM the

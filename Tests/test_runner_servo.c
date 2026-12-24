@@ -441,6 +441,16 @@ int main(void) {
     RUN_TEST(test_STS_Gap_Verified_Writes_Report_The_Stopped_Clock);
     RUN_TEST(test_STS_Gap_Refused_Id_Change_Keeps_The_Handle);
     RUN_TEST(test_STS_Gap_Missing_Clock_Refuses_The_Write);
+    RUN_TEST(test_STS_Torque_On_Leaves_The_Motor_At_Rest);
+    RUN_TEST(test_STS_Torque_On_Not_Sent_Without_The_Mode);
+    RUN_TEST(test_STS_Torque_On_Failed_Write_Not_Repeated);
+    RUN_TEST(test_STS_Torque_On_When_Servo_Flags_Fault);
+    RUN_TEST(test_STS_Torque_On_Unreadable_Faulted_Mode_Is_Malformed);
+    RUN_TEST(test_STS_Torque_On_Refuses_Broadcast);
+    RUN_TEST(test_STS_Torque_On_Verified_Repeats_From_The_Mode);
+    RUN_TEST(test_STS_Torque_On_Never_Starts_The_Motor_When_A_Packet_Is_Lost);
+    RUN_TEST(test_STS_Torque_On_Keeps_The_Gap_Around_The_0);
+    RUN_TEST(test_STS_Torque_On_Stopped_Clock);
 
     return UNITY_END();
 }

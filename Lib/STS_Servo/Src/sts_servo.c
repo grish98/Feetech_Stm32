@@ -41,10 +41,10 @@
 #include "sts_servo.h"
 #include "sts_protocol.h"
 #include "sts_registers.h"
+#include "sts_servo_internal.h"
 #include <string.h>
 
 #ifdef UNIT_TESTING
-    #include "sts_servo_internal.h" 
     #define STATIC_TESTABLE 
 #else
     #define STATIC_TESTABLE static
@@ -232,8 +232,8 @@ static void sts_start_gap(const sts_servo_t *servo) {
  * clock does not advance, the write is not sent and STS_ERR_CLOCK is returned;
  * only a write of 0 to torque enable is sent anyway.
  *
- * @note Not thread-safe. For RTOS support, take the per-bus mutex here and in
- *       sts_execute_read, and hold it for the whole call, counter updates included.
+ * @note Not thread-safe. For RTOS support, hold a per-bus mutex around each whole driver call, not in this function:
+ *       see docs/porting.md.
  *
  * @param  servo  Pointer to an initialised servo handle.
  * @param  cmd    Pointer to the command configuration struct.
@@ -274,8 +274,7 @@ static uint8_t sts_is_caller_error(sts_result_t res) {
  * Each attempt after the first flushes the RX buffer and resends the same packet.
  * Stops at STS_OK, STS_ERR_HARDWARE or a caller error; returns the last attempt's code.
  *
- * @note Not thread-safe. For RTOS support, hold the per-bus mutex for the whole call,
- *       retries and counter updates included.
+ * @note Not thread-safe. For RTOS support, see sts_execute_command.
  *
  * @param  servo  Pointer to an initialised servo handle.
  * @param  cmd    Pointer to the command configuration struct.
@@ -547,6 +546,19 @@ static uint8_t sts_faulted_reply_value(const sts_servo_t *servo, uint16_t data_l
     }
     *value_out = value;
     return 1U;
+}
+
+sts_result_t sts_read8_any_status(sts_servo_t *servo, uint8_t reg_addr, uint8_t *value_out) {
+    sts_result_t res = STS_Read8(servo, reg_addr, value_out);
+    if (res != STS_ERR_HARDWARE) {
+        return res;
+    }
+    uint16_t value = 0U;
+    if (sts_faulted_reply_value(servo, STS_DATA_LEN_8BIT, &value) == 0U) {
+        return STS_ERR_MALFORMED;
+    }
+    *value_out = (uint8_t)value;
+    return STS_OK;
 }
 
 /* Read-back outcome: STS_OK match, STS_ERR_HARDWARE match from a servo flagging a fault, STS_ERR_VERIFY mismatch. */

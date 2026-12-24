@@ -19,7 +19,31 @@
 #include "sts_servo_cmd.h"
 #include "sts_servo.h"
 #include "sts_registers.h"
+#include "sts_servo_internal.h"
 
+/* In speed and PWM mode torque on starts the motor with the goal still in the servo, so that goal goes to 0 first. */
+static sts_result_t torque_on(sts_servo_t *servo, uint8_t verified) {
+    uint8_t mode = 0xFFU;   /* no valid mode */
+    sts_result_t res = sts_read8_any_status(servo, STS_REG_OPERATION_MODE, &mode);
+    if (res != STS_OK) {
+        return res;
+    }
+    if (mode > (uint8_t)STS_MODE_STEP) {
+        return STS_ERR_VERIFY;
+    }
+
+    if (mode == (uint8_t)STS_MODE_SPEED || mode == (uint8_t)STS_MODE_PWM) {
+        uint8_t goal_reg = (mode == (uint8_t)STS_MODE_SPEED) ? STS_REG_GOAL_SPEED : STS_REG_GOAL_PWM;
+        res = (verified != 0U) ? STS_Write16Verified(servo, goal_reg, 0U) : STS_Write16(servo, goal_reg, 0U);
+        /* A fault flag does not mean the 0 was refused: go on, and return the torque write's result. */
+        if (res != STS_OK && res != STS_ERR_HARDWARE) {
+            return res;
+        }
+    }
+
+    return (verified != 0U) ? STS_Write8Verified(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_ENABLE)
+                            : STS_Write8(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_ENABLE);
+}
 
 sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable) {
     if (servo == NULL) {
@@ -29,8 +53,10 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    uint8_t value = (enable != 0U) ? STS_TORQUE_ENABLE : STS_TORQUE_DISABLE;
-    return STS_Write8(servo, STS_REG_TORQUE_ENABLE, value);
+    if (enable == 0U) {
+        return STS_Write8(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_DISABLE);
+    }
+    return torque_on(servo, 0U);
 }
 
 sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode) {
@@ -215,7 +241,7 @@ static sts_result_t write_id(sts_servo_t *servo, uint32_t new_id) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    /* Caller must unlock EEPROM before this and lock it immediately after.
+    /* Caller must unlock EEPROM before this and lock it once the servo has saved the ID.
      * Not bundled here to prevent accidental flash wear on misuse. */
     return STS_Write8(servo, STS_REG_ID, (uint8_t)new_id);
 }
@@ -261,8 +287,15 @@ sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable) {
     if (enable > 1U) {
         return STS_ERR_INVALID_PARAM;
     }
-    uint8_t value = (enable != 0U) ? STS_TORQUE_ENABLE : STS_TORQUE_DISABLE;
-    return verify8_resend_once(servo, STS_REG_TORQUE_ENABLE, value);
+    if (enable == 0U) {
+        return verify8_resend_once(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_DISABLE);
+    }
+    /* The second try starts with the mode again: a servo that restarted in between has its power-up mode and goal. */
+    sts_result_t res = torque_on(servo, 1U);
+    if (verify_is_final(res) == 0U) {
+        res = torque_on(servo, 1U);
+    }
+    return res;
 }
 
 sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, uint32_t mode) {

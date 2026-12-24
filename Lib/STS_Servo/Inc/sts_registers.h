@@ -10,7 +10,7 @@
  * Feetech STS-series smart servos. 
  * * The register map is divided into two primary sections:
  * 1. EPROM (0x05 - 0x21): Persistent settings that survive power cycles. 
- * Requires unlocking via STS_REG_LOCK to modify.
+ * A value is saved only while the EEPROM is unlocked, see STS_REG_LOCK.
  * 2. RAM (0x28 - 0x42): Volatile control and feedback registers updated 
  * in real-time. Changes are lost upon power-off.
  * * Data Types:
@@ -44,7 +44,7 @@
 /** @} */
 
 /** * @name EPROM Registers 
- * @note Requires @ref STS_REG_LOCK to be 0 to modify.
+ * @note A value is saved only while the EEPROM is unlocked, see @ref STS_REG_LOCK.
  * @{ 
  */
 #define STS_REG_ID              0x05 /**< Servo ID (0-253, 254 for broadcast) */
@@ -75,7 +75,7 @@
 #define STS_REG_GOAL_SPEED      0x2E /**< Target movement speed (2 bytes) */
 #define STS_REG_MOTION_FIRST    0x29 /**< First motion register; the driver keeps a gap after a write to one */
 #define STS_REG_MOTION_LAST     0x2F /**< Last motion register: the high byte of the goal speed */
-#define STS_REG_LOCK            0x33 /**< 0: Unlock EPROM, 1: Lock EPROM */
+#define STS_REG_LOCK            0x33 /**< 0: Unlock EPROM, 1: Lock EPROM. The tested servo has its lock at 0x37 */
 /** @} */
 
 /** * @name Feedback Registers 
@@ -106,7 +106,7 @@
  * @{ 
  */
 #define STS_TORQUE_DISABLE  0x00U /**< Disable motor torque (free spin) */
-#define STS_TORQUE_ENABLE   0x01U /**< Enable motor torque (speed and PWM mode run with the goal still set) */
+#define STS_TORQUE_ENABLE   0x01U /**< Enable motor torque (written directly, speed and PWM mode run with the goal still set) */
 /** @} */
 
 
