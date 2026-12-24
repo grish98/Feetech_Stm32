@@ -106,7 +106,7 @@
  * @{ 
  */
 #define STS_TORQUE_DISABLE  0x00U /**< Disable motor torque (free spin) */
-#define STS_TORQUE_ENABLE   0x01U /**< Enable motor torque (hold position) */
+#define STS_TORQUE_ENABLE   0x01U /**< Enable motor torque (speed and PWM mode run with the goal still set) */
 /** @} */
 
 
