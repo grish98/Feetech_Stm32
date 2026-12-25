@@ -105,7 +105,8 @@ static sts_result_t WaitServoQuiescent(sts_servo_t *servo, const char *label) {
         uint32_t wait_start = HAL_GetTick();
         while ((HAL_GetTick() - wait_start) < 2000U) {
             HAL_Delay(20U);
-            if (STS_GetMovingStatus(servo, &mv) == STS_OK && mv == 0U) { break; }
+            uint8_t now = 1U;   /* a servo that flags a fault does not count as at rest */
+            if (STS_GetMovingStatus(servo, &now) == STS_OK && now == 0U) { mv = 0U; break; }
         }
         uint32_t waited_ms = HAL_GetTick() - wait_start;
         SEGGER_RTT_printf(0, ">> Waited %lums for quiescence%s\n",

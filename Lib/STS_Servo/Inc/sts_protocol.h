@@ -52,7 +52,7 @@
 #define STS_MAX_ID                254U
 #define STS_MAX_PARAM_LEN         253U
 #define STS_HARDWARE_OK           0x00U
-#define STS_MAX_INSTRUCTION       0x05U /* Range: 0x01 (Ping) to 0x05 (Reset) */
+#define STS_MAX_INSTRUCTION       0x05U /* Range: 0x01 (Ping) to 0x05 (Action) */
 #define STS_MIN_PKT_LEN_VAL       2U    /* Min 'Length' byte: Status + Checksum */
 
 /* --- Protocol Element Sizes --- */
@@ -78,8 +78,8 @@ typedef enum {
     STS_ERR_HEADER,            /**< Packet does not start with 0xFF 0xFF */
     STS_ERR_ID_MISMATCH,      /**< Response ID does not match expected ID */
     STS_ERR_CHECKSUM,         /**< Calculated checksum does not match received byte */
-    STS_ERR_MALFORMED,        /**< Packet length byte does not match actual bytes received */
-    STS_ERR_HARDWARE,         /**< Servo reported hardware fault (Address 0x41) */
+    STS_ERR_MALFORMED,        /**< Length byte does not fit the bytes received, or the data asked for is missing */
+    STS_ERR_HARDWARE,         /**< The servo answered and flags a fault (Address 0x41); a read returns its value too */
     STS_ERR_TX_FAIL,          /**< Hardware-level transmission failure */
     STS_ERR_RX_FAIL,
     STS_ERR_BUSY,             /**< Interface is currently occupied */
@@ -125,9 +125,10 @@ sts_result_t sts_create_packet(uint8_t id, uint8_t instruction, const uint8_t* p
  * @param rx_len         The length of data in rx_buf.
  * @param param_buf      [Out] Buffer to store extracted parameters.
  * @param param_buf_size The capacity of the param_buf buffer.
- * @param param_len      [Out] Number of bytes actually extracted. Set to 0 on
- *                       any failure after the NULL checks; not written on
- *                       STS_ERR_NULL_PTR.
- * @return sts_result_t STS_OK on success, or relevant error code.
+ * @param param_len      [Out] Number of bytes actually extracted, also with
+ *                       STS_ERR_HARDWARE. Set to 0 on any other failure after
+ *                       the NULL checks; not written on STS_ERR_NULL_PTR.
+ * @return sts_result_t STS_OK on success, STS_ERR_HARDWARE if the servo flags a fault (the parameters are extracted
+ *                      all the same), or relevant error code.
  */
 sts_result_t sts_parse_response(uint8_t expected_id, const uint8_t* rx_buf, uint16_t rx_len,  uint8_t* param_buf, uint16_t param_buf_size,uint16_t* param_len);

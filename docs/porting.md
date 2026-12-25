@@ -24,7 +24,7 @@ What each callback must do:
 - `flush_rx` discards everything received so far.
 - The clock returns a free-running millisecond count (see [The clock](#the-clock)).
 
-`receive` must never return the bytes `transmit` just sent. An echoed ping is itself a valid packet, so the engine would read it as a reply from a servo reporting a hardware fault. A half-duplex port whose transmitter disables the receiver cannot echo; a full-duplex adapter can. To check a port, ping an ID with no servo connected: a conforming port returns `STS_ERR_TIMEOUT`, an echoing one returns `STS_ERR_HARDWARE`.
+`receive` must never return the bytes `transmit` just sent. An echoed ping is itself a valid packet, so the engine would read it as a reply from a servo reporting a hardware fault, and an echoed 16-bit read as such a reply with a value in it. A half-duplex port whose transmitter disables the receiver cannot echo; a full-duplex adapter can. To check a port, ping an ID with no servo connected: a conforming port returns `STS_ERR_TIMEOUT`, an echoing one returns `STS_ERR_HARDWARE`.
 
 ### Wiring it up
 
@@ -139,7 +139,7 @@ Return these from the callbacks. The right-hand column is what the engine does w
 | `STS_ERR_TIMEOUT` | No response within `timeout_ms` | A read retries if attempts remain; a write returns it |
 | `STS_ERR_NULL_PTR` | `bus` or `data` was `NULL` | Returned at once: the fault is a caller bug |
 
-Codes the port should **not** invent: `STS_ERR_HARDWARE`, `STS_ERR_CHECKSUM`, `STS_ERR_MALFORMED`, and `STS_ERR_ID_MISMATCH` are produced by the protocol layer from packet content. A transport that returns them would misreport a wiring fault as a servo fault. `STS_ERR_CLOCK` is the engine's own: it tells the caller that a write was not sent. `STS_ERR_VERIFY`, `STS_ERR_MODE`, `STS_ERR_TORQUE_ON` and `STS_ERR_ID_IN_USE` belong to the commands above it.
+Codes the port should **not** invent: `STS_ERR_HARDWARE`, `STS_ERR_CHECKSUM`, `STS_ERR_MALFORMED`, and `STS_ERR_ID_MISMATCH` are produced by the protocol layer from packet content. A transport that returns them would misreport a wiring fault as a servo fault. Only `STS_ERR_HARDWARE` from `transmit` or `receive` is caught: the engine turns it into `STS_ERR_RX_FAIL`, because it would count as an answer from the servo. `STS_ERR_CLOCK` is the engine's own: it tells the caller that a write was not sent. `STS_ERR_VERIFY`, `STS_ERR_MODE`, `STS_ERR_TORQUE_ON` and `STS_ERR_ID_IN_USE` belong to the commands above it.
 
 Any result other than `STS_OK` or `STS_ERR_HARDWARE` on the final attempt increments `bus->hard_failures`. A write refused with `STS_ERR_CLOCK` was never attempted and raises no counter, so a stopped clock shows only in the return codes. Keeping the mapping accurate is what makes the reliability counters meaningful.
 
@@ -153,7 +153,6 @@ For an RTOS port, hold a per-bus mutex around each whole driver call, instead of
 - If another task selects position or step mode and sets a speed limit in between, torque on can overwrite that limit with 0. A mode set in between can be overwritten by the mode that the interrupted call selects.
 - A mode that another task selects between the mode read and the move is not noticed: in speed mode the move turns the wheel, and in position mode a step is a place.
 - While `STS_SaveSetting` or `STS_SetID` has the servo's lock open, a setting that another task writes would be saved. Or it closes the lock, and the save returns `STS_OK` although nothing was saved.
-- The value in a reply that flags a fault is read from `rx_buf` after its transaction has ended. Another task's reply in that buffer can then be taken for the mode, and the motor starts with its old goal.
 
 The mutex does not make torque off a lock: a goal, speed or PWM that a task sends after another task's torque off turns torque on again and moves the motor. Preventing that is up to the application, for example with a stop flag that is set before the torque off and that each task checks after it has taken the mutex.
 

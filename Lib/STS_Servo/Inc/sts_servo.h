@@ -163,7 +163,7 @@ sts_result_t STS_Bus_FlushRx(sts_bus_t *bus);
 * @brief Pings the servo to check if it's online.
 * @param servo Pointer to the initialized servo handle.
 * @return STS_OK if the servo responds correctly, error code otherwise.
-* On success, the servo's is_online field is set to STS_ONLINE; on failure, it is set to STS_OFFLINE.
+* The servo's is_online field is set to STS_ONLINE with STS_OK and STS_ERR_HARDWARE, else to STS_OFFLINE.
 * Retried up to bus->max_read_retries times.
  */
 sts_result_t STS_servo_ping(sts_servo_t *servo);
@@ -228,12 +228,16 @@ sts_result_t STS_Write16(sts_servo_t *servo, uint8_t reg_addr, uint16_t value);
 /**
  * @brief Reads a single byte (8-bit) from a specific servo register.
  * @note  Retried up to bus->max_read_retries times.
+ * @return STS_OK, or STS_ERR_HARDWARE if the servo flags a fault: both times value_out has the value that the servo
+ *         sent. After any other result it is unchanged. STS_REG_STATUS_ERROR tells which fault it is, as STS_BIT_ERR_
+ *         bits. If it is the angle sensor, do not rely on position and speed.
  */
 sts_result_t STS_Read8(sts_servo_t *servo, uint8_t reg_addr, uint8_t *value_out);
 
 /**
  * @brief Reads a word (16-bit) from a specific servo register (Little-Endian).
  * @note  Retried up to bus->max_read_retries times.
+ * @return As for STS_Read8.
  */
 sts_result_t STS_Read16(sts_servo_t *servo, uint8_t reg_addr, uint16_t *value_out);
 

@@ -107,23 +107,28 @@ static sts_result_t sts_prepare(sts_servo_t *servo, const sts_cmd_t *cmd, uint16
                              cmd->tx_param_len, servo->bus->tx_buf, STS_MAX_TX_BUFFER);
 }
 
+/* Only a reply can flag a fault: a port that returns this code has failed, and there is no value. */
+static sts_result_t sts_port_result(sts_result_t res) {
+    return (res == STS_ERR_HARDWARE) ? STS_ERR_RX_FAIL : res;
+}
+
 /* One attempt: transmit the framed packet, then the two-stage receive and parse. Counts nothing. */
 static sts_result_t sts_attempt(sts_servo_t *servo, const sts_cmd_t *cmd, uint16_t tx_len) {
     static uint8_t trash_bin[STS_MAX_RX_BUFFER];
-    static uint16_t dummy_len;
+    uint16_t dummy_len = 0U;
     uint8_t *rx_buf = servo->bus->rx_buf;
 
     /* Before the transmit: a port may start receiving into rx_buf while it transmits. */
     (void)memset(rx_buf, 0, STS_MAX_RX_BUFFER);
 
-    sts_result_t res = STS_Bus_Transmit(servo->bus, servo->bus->tx_buf, tx_len);
+    sts_result_t res = sts_port_result(STS_Bus_Transmit(servo->bus, servo->bus->tx_buf, tx_len));
     if (res != STS_OK) return res;
 
     if (servo->id >= STS_ID_BROADCAST_SYNC || cmd->expected_rx_len == 0U) {
         return STS_OK;
     }
 
-    res = STS_Bus_Receive(servo->bus, rx_buf, STS_PKT_FIXED_TOTAL, cmd->timeout_ms);
+    res = sts_port_result(STS_Bus_Receive(servo->bus, rx_buf, STS_PKT_FIXED_TOTAL, cmd->timeout_ms));
     if (res != STS_OK) return res;
 
     uint8_t  packet_len_field    = rx_buf[STS_IDX_LENGTH];
@@ -135,15 +140,21 @@ static sts_result_t sts_attempt(sts_servo_t *servo, const sts_cmd_t *cmd, uint16
         return STS_ERR_MALFORMED;
     }
 
-    res = STS_Bus_Receive(servo->bus, &rx_buf[STS_PKT_FIXED_TOTAL],
-                          (uint16_t)packet_len_field, cmd->timeout_ms);
+    res = sts_port_result(STS_Bus_Receive(servo->bus, &rx_buf[STS_PKT_FIXED_TOTAL],
+                                          (uint16_t)packet_len_field, cmd->timeout_ms));
     if (res != STS_OK) return res;
 
     uint8_t  *safe_out  = (cmd->rx_params_out    != NULL) ? cmd->rx_params_out    : trash_bin;
     uint16_t  safe_size = (cmd->rx_params_out    != NULL) ? cmd->rx_params_size   : (uint16_t)sizeof(trash_bin);
     uint16_t *safe_len  = (cmd->rx_param_len_out != NULL) ? cmd->rx_param_len_out : &dummy_len;
 
-    return sts_parse_response(servo->id, rx_buf, total_expected_size, safe_out, safe_size, safe_len);
+    res = sts_parse_response(servo->id, rx_buf, total_expected_size, safe_out, safe_size, safe_len);
+
+    /* The parser skips noise: behind it may be a shorter packet, valid but without the data asked for. */
+    if ((res == STS_OK || res == STS_ERR_HARDWARE) && *safe_len != total_expected_size - STS_MIN_PACKET_SIZE) {
+        return STS_ERR_MALFORMED;
+    }
+    return res;
 }
 
 /* --- Gap after a motion write; measurements in docs/design-decisions.md --- */
@@ -503,7 +514,6 @@ sts_result_t STS_Read8(sts_servo_t *servo, uint8_t reg_addr, uint8_t *value_out)
 
     uint8_t params[STS_READ_CMD_PARAM_LEN]  = {reg_addr, STS_DATA_LEN_8BIT};
     uint8_t rx_data[STS_DATA_LEN_8BIT]    = {0};
-    uint16_t rx_len                         = 0U;
 
     sts_cmd_t cmd = {
         .instruction      = STS_INST_READ,
@@ -512,13 +522,13 @@ sts_result_t STS_Read8(sts_servo_t *servo, uint8_t reg_addr, uint8_t *value_out)
         .expected_rx_len  = STS_ACK_BASE_LEN + STS_DATA_LEN_8BIT,
         .rx_params_out    = rx_data,
         .rx_params_size   = STS_DATA_LEN_8BIT,
-        .rx_param_len_out = &rx_len,
+        .rx_param_len_out = NULL,
         .timeout_ms      = STS_DEFAULT_TIMEOUT_MS
     };
 
     sts_result_t res = sts_execute_read(servo, &cmd);
     
-    if (res == STS_OK && rx_len == STS_DATA_LEN_8BIT) {
+    if (res == STS_OK || res == STS_ERR_HARDWARE) {
         *value_out = rx_data[0];
     }
     return res;
@@ -534,7 +544,6 @@ sts_result_t STS_Read16(sts_servo_t *servo, uint8_t reg_addr, uint16_t *value_ou
 
     uint8_t params[STS_READ_CMD_PARAM_LEN]  = {reg_addr, STS_DATA_LEN_16BIT};
     uint8_t rx_data[STS_DATA_LEN_16BIT]   = {0};
-    uint16_t rx_len                         = 0U;
 
     sts_cmd_t cmd = {
         .instruction      = STS_INST_READ,
@@ -543,13 +552,13 @@ sts_result_t STS_Read16(sts_servo_t *servo, uint8_t reg_addr, uint16_t *value_ou
         .expected_rx_len  = STS_ACK_BASE_LEN + STS_DATA_LEN_16BIT, 
         .rx_params_out    = rx_data,
         .rx_params_size   = STS_DATA_LEN_16BIT,
-        .rx_param_len_out = &rx_len,
+        .rx_param_len_out = NULL,
         .timeout_ms      = STS_DEFAULT_TIMEOUT_MS
     };
 
     sts_result_t res = sts_execute_read(servo, &cmd);
     
-    if (res == STS_OK && rx_len == STS_DATA_LEN_16BIT) {
+    if (res == STS_OK || res == STS_ERR_HARDWARE) {
         *value_out = (uint16_t)(rx_data[0] | (rx_data[1] << 8U)); 
     }
     return res;
@@ -581,52 +590,17 @@ sts_result_t sts_write_move(sts_servo_t *servo, uint8_t acceleration, uint16_t g
  * VERIFIED WRITES
  * ========================================================================== */
 
-/* After a read returned STS_ERR_HARDWARE: take the value from the reply in rx_buf if it is the complete,
- * valid reply from this servo (the fault flag is set, but the checksum passed). */
-static uint8_t sts_faulted_reply_value(const sts_servo_t *servo, uint16_t data_len, uint16_t *value_out) {
-    const uint8_t *rx = servo->bus->rx_buf;
-    uint16_t total = (uint16_t)(STS_MIN_PACKET_SIZE + data_len);
-    uint8_t cs = 0U;
-    if (rx[STS_IDX_HEADER_1] != STS_HEADER || rx[STS_IDX_HEADER_2] != STS_HEADER || rx[STS_IDX_ID] != servo->id ||
-        rx[STS_IDX_LENGTH] != (uint8_t)(data_len + 2U) || rx[STS_IDX_STATUS] == STS_HARDWARE_OK ||
-        sts_calculate_checksum(rx, total, &cs) != STS_OK || cs != rx[total - 1U]) {
-        return 0U;
-    }
-    uint16_t value = rx[STS_IDX_PARAM_START];
-    if (data_len != STS_DATA_LEN_8BIT) {
-        value = (uint16_t)(value | ((uint16_t)rx[STS_IDX_PARAM_START + 1U] << 8U));
-    }
-    *value_out = value;
-    return 1U;
-}
-
 sts_result_t sts_read8_any_status(sts_servo_t *servo, uint8_t reg_addr, uint8_t *value_out) {
     sts_result_t res = STS_Read8(servo, reg_addr, value_out);
-    if (res != STS_ERR_HARDWARE) {
-        return res;
-    }
-    uint16_t value = 0U;
-    if (sts_faulted_reply_value(servo, STS_DATA_LEN_8BIT, &value) == 0U) {
-        return STS_ERR_MALFORMED;
-    }
-    *value_out = (uint8_t)value;
-    return STS_OK;
+    return (res == STS_ERR_HARDWARE) ? STS_OK : res;
 }
 
 /* Read-back outcome: STS_OK match, STS_ERR_HARDWARE match from a servo flagging a fault, STS_ERR_VERIFY mismatch. */
-static sts_result_t sts_compare_read_back(const sts_servo_t *servo, sts_result_t res, uint16_t data_len,
-                                          uint16_t read_back, uint16_t expected) {
-    if (res == STS_ERR_HARDWARE) {
-        uint16_t faulted = 0U;
-        if (sts_faulted_reply_value(servo, data_len, &faulted) == 0U) {
-            return STS_ERR_VERIFY;
-        }
-        return (faulted == expected) ? STS_ERR_HARDWARE : STS_ERR_VERIFY;
-    }
-    if (res != STS_OK) {
+static sts_result_t sts_compare_read_back(sts_result_t res, uint16_t read_back, uint16_t expected) {
+    if (res != STS_OK && res != STS_ERR_HARDWARE) {
         return res;
     }
-    return (read_back == expected) ? STS_OK : STS_ERR_VERIFY;
+    return (read_back == expected) ? res : STS_ERR_VERIFY;
 }
 
 sts_result_t STS_Write8Verified(sts_servo_t *servo, uint8_t reg_addr, uint8_t value) {
@@ -651,7 +625,7 @@ sts_result_t STS_Write8Verified(sts_servo_t *servo, uint8_t reg_addr, uint8_t va
 
     uint8_t read_back = 0U;
     res = STS_Read8(servo, reg_addr, &read_back);
-    return sts_compare_read_back(servo, res, STS_DATA_LEN_8BIT, read_back, value);
+    return sts_compare_read_back(res, read_back, value);
 }
 
 sts_result_t STS_Write16Verified(sts_servo_t *servo, uint8_t reg_addr, uint16_t value) {
@@ -674,7 +648,7 @@ sts_result_t STS_Write16Verified(sts_servo_t *servo, uint8_t reg_addr, uint16_t 
 
     uint16_t read_back = 0U;
     res = STS_Read16(servo, reg_addr, &read_back);
-    return sts_compare_read_back(servo, res, STS_DATA_LEN_16BIT, read_back, value);
+    return sts_compare_read_back(res, read_back, value);
 }
 
 /* ==========================================================================

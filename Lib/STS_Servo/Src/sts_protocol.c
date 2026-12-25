@@ -186,11 +186,8 @@ sts_result_t sts_parse_response(uint8_t expected_id, const uint8_t* rx_buf, uint
         sts_result_t status = sts_validate_packet(expected_id, packet_start, remaining_len);
         last_error = status;
 
-        if (status == STS_ERR_HARDWARE) {
-            return STS_ERR_HARDWARE; 
-        }
-
-        if (status == STS_OK) {
+        /* A servo that flags a fault still sends the data. */
+        if (status == STS_OK || status == STS_ERR_HARDWARE) {
             if (packet_start[STS_IDX_LENGTH] < (uint8_t)STS_LENGTH_FIXED_OVERHEAD) {
                 last_error = STS_ERR_MALFORMED;
             } else {
@@ -201,7 +198,7 @@ sts_result_t sts_parse_response(uint8_t expected_id, const uint8_t* rx_buf, uint
 
                 (void)memcpy(param_buf, &packet_start[STS_IDX_PARAM_START], extracted_len);
                 *param_len = extracted_len;
-                return STS_OK;
+                return status;
             }
         }
 

@@ -49,13 +49,14 @@ int main(void) {
     RUN_TEST(test_ParseResponse_ValidPosition);
     RUN_TEST(test_ParseResponse_HardwareError);
     RUN_TEST(test_ParseResponse_HardwareError_With_Noise_Prefix);
-    RUN_TEST(test_ParseResponse_HardwareError_ParamLen_Zeroed);
+    RUN_TEST(test_ParseResponse_HardwareError_Keeps_Params);
+    RUN_TEST(test_ParseResponse_HardwareError_Wrong_Checksum);
     RUN_TEST(test_ParseResponse_IDMismatch);
     RUN_TEST(test_ParseResponse_ChecksumError);
     RUN_TEST(test_ParseResponse_MinimumLength);
     RUN_TEST(test_ParseResponse_LengthMismatch);
     RUN_TEST(test_ParseResponse_NullGuards);
-    RUN_TEST(test_ParseResponse_OverloadError);
+    RUN_TEST(test_ParseResponse_OvercurrentError);
     RUN_TEST(test_ParseResponse_OutputBufferSafety);
     RUN_TEST(test_ParseResponse_HeaderError_FirstByte);
     RUN_TEST(test_ParseResponse_HeaderError_SecondByte);

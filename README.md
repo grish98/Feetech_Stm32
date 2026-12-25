@@ -1,6 +1,6 @@
 # Feetech STS Servo Driver (STM32)
 
-A portable, dependency-free C11 core for **Feetech STS series smart servos** over half-duplex UART. The project includes an STM32F103 hardware port using DMA-driven half-duplex UART with IDLE-line reception. The project has 573 host unit tests in CI, which also builds the STM32 firmware. The current AF open-drain port has completed 304,227 live transactions with zero retries or hard communication failures on the tested single-servo bench, separately from 390,385 historical transactions.
+A portable, dependency-free C11 core for **Feetech STS series smart servos** over half-duplex UART. The project includes an STM32F103 hardware port using DMA-driven half-duplex UART with IDLE-line reception. The project has 576 host unit tests in CI, which also builds the STM32 firmware. The current AF open-drain port has completed 304,227 live transactions with zero retries or hard communication failures on the tested single-servo bench, separately from 390,385 historical transactions.
 
 [![CI - Feetech Driver](https://github.com/grish98/Feetech_Stm32/actions/workflows/ci.yml/badge.svg)](https://github.com/grish98/Feetech_Stm32/actions/workflows/ci.yml)
 [![Latest version](https://img.shields.io/github/v/tag/grish98/Feetech_Stm32?sort=semver)](https://github.com/grish98/Feetech_Stm32/tags)
@@ -11,7 +11,7 @@ A portable, dependency-free C11 core for **Feetech STS series smart servos** ove
 
 ## Status
 
-- **Protocol and service core**: implemented and covered by **406 passing host unit tests** using Unity and CTest, gated in CI alongside a Cppcheck static-analysis pass. CI also builds the STM32 firmware in Debug and Release.
+- **Protocol and service core**: implemented and covered by **409 passing host unit tests** using Unity and CTest, gated in CI alongside a Cppcheck static-analysis pass. CI also builds the STM32 firmware in Debug and Release.
 - **STM32F103 port**: validated across four historical on-target campaigns totalling **390,385 transactions with zero retries and zero hard failures**. Full per-campaign figures and methodology are in [docs/hardware-validation.md](docs/hardware-validation.md).
 - **Port simplification**: PA2 now stays in AF open-drain mode, removing per-packet GPIO switching and the unused scope marker.
 - **Latest bench report**: two complete AF_OD campaigns passed **400 runs and 12,800 individual tests**, recording **304,227 transactions with zero retries or hard communication failures**. The tested configuration uses **1.5 kOhm from PA2/DATA to 3.3 V at 1 Mbaud, 8N1**; removing the resistor caused communication failure. Direction-separated captures measured approximately **195 ns command rise time** and **5 ns reply rise time**. See [hardware validation](docs/hardware-validation.md#current-af-open-drain-port).
@@ -31,10 +31,10 @@ An intermittent test failure was traced to state persisting between test runs ra
 - **One write per move**: position and step moves carry [speed limit and ramp with the goal](docs/design-decisions.md#operating-modes), so a setting that got lost cannot turn into a move at full speed; a servo in another mode is left alone
 - **No accidental save**: a setting is used without being saved, whatever the state of the servo's lock; [saving one is a call of its own](docs/design-decisions.md#configuration), and so is a new ID, which is checked before it is saved
 - **Instrumented bus**: per-transaction counters for transactions, retries, retry-saves, and hard failures support regression testing, hardware validation, and fault analysis
-- **Granular error reporting**: separate result codes distinguish validation, protocol, transport, timeout, and device faults
+- **Granular error reporting**: separate result codes distinguish validation, protocol, transport, timeout, and device faults; a servo that flags a fault [can still be read](docs/design-decisions.md#transactions)
 - **Portable**: written in C11 with fixed-width types; no platform-specific dependencies in the core
 - **Broad command coverage**: position, speed, acceleration, PWM, step, torque, telemetry, settings, and ID control, with verified variants for torque enable, operating mode, and torque limit
-- **573 host unit tests** (Unity/CTest), 40 of them self-tests of the scripted test transport, 8 of the example application's start-up and 23 of the hardware suite's run accounting, plus an on-target hardware integration and stress suite
+- **576 host unit tests** (Unity/CTest), 40 of them self-tests of the scripted test transport, 8 of the example application's start-up and 23 of the hardware suite's run accounting, plus an on-target hardware integration and stress suite
 
 ---
 
@@ -148,7 +148,8 @@ if (res == STS_ERR_TIMEOUT) {
     /* Nothing answered: check wiring, servo ID, and baud rate. */
 } else if (res == STS_ERR_HARDWARE) {
     /* The servo replied but reports a fault, such as overload or overtemperature.
-       Communication is intact, so this is a servo-state problem, not a bus problem. */
+       Communication is intact, so this is a servo-state problem, not a bus problem.
+       Reads still return their value; STS_REG_STATUS_ERROR tells which fault it is. */
 }
 
 /* 5. Read telemetry */
@@ -187,7 +188,7 @@ cmake --build build_native --config Debug
 ctest --test-dir build_native -C Debug --output-on-failure
 ```
 
-All 573 tests should pass across six suites: 40 in the protocol layer, 406 in the service suite (366 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, 42 in the circular DMA sampler, 23 for the hardware suite's run accounting, and 8 for the example application's start-up, built on the host with the HAL, RTT and port faked. A seventh CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. An eighth entry runs the service suite again, built with one-byte enums as the Arm compiler builds the firmware. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
+All 576 tests should pass across six suites: 41 in the protocol layer, 408 in the service suite (368 for the service and command layers and 40 self-tests of the scripted test transport), 54 in the receive ring buffer, 42 in the circular DMA sampler, 23 for the hardware suite's run accounting, and 8 for the example application's start-up, built on the host with the HAL, RTT and port faked. A seventh CTest entry runs two tests that must fail, to prove the scripted transport can fail a test; CTest reports it as passed only when both fail. An eighth entry runs the service suite again, built with one-byte enums as the Arm compiler builds the firmware. The `--config` and `-C` flags are required by multi-config generators such as Visual Studio and are ignored by single-config generators such as Ninja and Unix Makefiles.
 
 ### What CI checks
 
@@ -256,7 +257,7 @@ Responses are variable length, which is why the STM32 port frames them with UART
 - [ ] Phase 1 evidence closure: link the tested revision and complete campaign evidence; document settled-low voltage and receiver-threshold margin ([#10](https://github.com/grish98/Feetech_Stm32/issues/10))
 - [ ] Phase 2 receive-state hardening and its campaign gate ([#10](https://github.com/grish98/Feetech_Stm32/issues/10))
 - [ ] Phase 3 bounded error recovery, TX-completion review, documentation/compliance cleanup, and final campaign gate ([#10](https://github.com/grish98/Feetech_Stm32/issues/10))
-- [ ] Sync Write and Bulk Read support
+- [ ] Sync Read and Sync Write support
 - [ ] Portable on-target test suite: route `Hardware_Tests/` timing through the `STS_Delay_ms` and `STS_GetTick_ms` port hooks so the integration and stress suites can validate a new MCU port unmodified
 - [ ] Full-duplex bus-adapter path re-validation ([#9](https://github.com/grish98/Feetech_Stm32/issues/9))
 

@@ -2,8 +2,7 @@
 
 #include "sts_servo.h"
 
-/** @brief STS_Read8 that also accepts a reply flagging a fault: STS_OK whenever a value was read, STS_ERR_MALFORMED if a
- * flagged reply holds no readable value. */
+/** @brief STS_Read8 for callers that need the value only: STS_OK also if the servo flags a fault. */
 sts_result_t sts_read8_any_status(sts_servo_t *servo, uint8_t reg_addr, uint8_t *value_out);
 
 /** @brief Acceleration, goal and speed limit in one write (0x29 to 0x2F), so the servo gets all of them or none. The goal

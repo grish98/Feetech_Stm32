@@ -21,6 +21,9 @@
  * reads with which other calls begin: the mode before torque on and before the
  * position and step moves, and the servo's lock before a change of mode.
  *
+ * A servo that flags a fault still answers. Calls then return STS_ERR_HARDWARE, and
+ * Get functions write the value all the same.
+ *
  * What a call sets lasts until the servo loses power. To save a setting (registers
  * 0x07 to 0x27, the mode for example), use STS_SaveSetting in sts_servo.h. The
  * exception is STS_SetID, which saves the new ID.
@@ -152,15 +155,17 @@ sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position, uint32
  *       After a change to position mode wait a few milliseconds: the register took up to 0.9 ms to show the place.
  * @param servo Pointer to an initialised servo handle.
  * @param[out] position_out Pointer to store the 16-bit position.
- * @return sts_result_t STS_OK on success, or specific error code.
+ * @return As for STS_Read8: if the servo flags a fault, STS_ERR_HARDWARE, and the value is written all the same.
  */
 sts_result_t STS_GetPresentPosition(sts_servo_t *servo, uint16_t *position_out);
 
 /**
  * @brief Reads the current rotational speed of the servo.
+ * @note Steps per second as measured on the tested servo (STS3215-HS). By Feetech's table the unit follows bit 2 of
+ *       register 0x12, which is set in that servo. Where it is clear, one count is 50 steps per second.
  * @param servo Pointer to an initialised servo handle.
- * @param[out] speed_out Pointer to store the 16-bit speed value.
- * @return sts_result_t STS_OK on success, or specific error code.
+ * @param[out] speed_out Pointer to store the speed in steps per second, positive for STS_DIR_CCW.
+ * @return As for STS_Read8: if the servo flags a fault, STS_ERR_HARDWARE, and the value is written all the same.
  */
 sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out);
 
@@ -245,7 +250,7 @@ sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint32_t limit);
  * @brief Reads the current physical load/effort of the motor.
  * @param servo Pointer to an initialized servo handle.
  * @param[out] load_out Pointer to store the signed load value.
- * @return sts_result_t STS_OK on success, or specific error code.
+ * @return As for STS_Read8: if the servo flags a fault, STS_ERR_HARDWARE, and the value is written all the same.
  */
 sts_result_t STS_GetPresentLoad(sts_servo_t *servo, int16_t *load_out);
 
@@ -253,7 +258,7 @@ sts_result_t STS_GetPresentLoad(sts_servo_t *servo, int16_t *load_out);
  * @brief Reads the current input voltage at the servo's power terminals.
  * @param servo Pointer to an initialized servo handle.
  * @param[out] voltage_out Pointer to store the voltage (in 0.1V units, e.g., 120 = 12.0V).
- * @return sts_result_t STS_OK on success, or speciifc error code.
+ * @return As for STS_Read8: if the servo flags a fault, STS_ERR_HARDWARE, and the value is written all the same.
  */
 sts_result_t STS_GetPresentVoltage(sts_servo_t *servo, uint8_t *voltage_out);
 
@@ -261,15 +266,15 @@ sts_result_t STS_GetPresentVoltage(sts_servo_t *servo, uint8_t *voltage_out);
  * @brief Reads the internal temperature of the servo's MCU/Motor driver.
  * @param servo Pointer to an initialized servo handle.
  * @param[out] temp_out Pointer to store the temperature in degrees Celsius.
- * @return sts_result_t STS_OK on success, or specific error code.
+ * @return As for STS_Read8: if the servo flags a fault, STS_ERR_HARDWARE, and the value is written all the same.
  */
 sts_result_t STS_GetPresentTemperature(sts_servo_t *servo, uint8_t *temp_out);
 
 /**
  * @brief Reads the moving status flag to determine if the motor is currently in motion.
  * @param servo Pointer to an initialized servo handle.
- * @param[out] status_out Pointer to store the moving flag (1: Moving, 0: Target reached).
- * @return sts_result_t STS_OK on success, or speciifc error code.
+ * @param[out] status_out Pointer to store the moving flag (1: Moving, 0: At rest, not always at the goal).
+ * @return As for STS_Read8: if the servo flags a fault, STS_ERR_HARDWARE, and the value is written all the same.
  */
 sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out);
 

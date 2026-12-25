@@ -204,8 +204,8 @@ int main(void) {
     RUN_TEST(test_STS_GetPresentVoltage_Success);
     RUN_TEST(test_STS_GetPresentTemperature_Success);
     RUN_TEST(test_STS_GetMovingStatus_Success);
-    RUN_TEST(test_STS_Telemetry_Bubbles_Hardware_Error);
-    RUN_TEST(test_STS_Telemetry_Preserves_State_On_Timeout);
+    RUN_TEST(test_STS_Telemetry_Value_Comes_With_Fault_Flag);
+    RUN_TEST(test_STS_Telemetry_Preserves_State_On_Any_Failure);
 
 
     printf("\n--- ID And Lock Argument Tests ---\n");
@@ -335,6 +335,7 @@ int main(void) {
     RUN_TEST(test_STS_Write_Lost_Ack_Hides_Later_Hardware_Status);
     RUN_TEST(test_STS_Write_Not_Retried_After_Any_Ack_Length_Bit_Flip);
     RUN_TEST(test_STS_Every_Read_Function_Retried);
+    RUN_TEST(test_STS_Every_Read_Function_Asks_For_Its_Register);
     RUN_TEST(test_STS_Every_Write_Function_Single_Attempt);
     RUN_TEST(test_STS_Read_Short_Reply_Not_Completed_By_Stale_Buffer);
     RUN_TEST(test_STS_Read_Retry_Short_Reply_Not_Completed_By_Failed_Attempt);
@@ -391,7 +392,8 @@ int main(void) {
     RUN_TEST(test_STS_SetTorqueEnableVerified_Off_On_Faulted_Servo_Not_Resent);
     RUN_TEST(test_STS_SetTorqueEnableVerified_Faulted_Servo_Mismatch_Resent);
     RUN_TEST(test_STS_SetTorqueLimitVerified_Faulted_Servo_Match_Not_Resent);
-    RUN_TEST(test_STS_Write8Verified_Unreadable_Faulted_Reply_Is_Verify);
+    RUN_TEST(test_STS_Write8Verified_Reply_Without_Value_Is_Not_Confirmed);
+    RUN_TEST(test_STS_Read_Reply_Without_Value_Is_Retried);
     RUN_TEST(test_STS_SetTorqueEnableVerified_Caller_Error_Not_Resent);
     RUN_TEST(test_STS_SetTorqueLimitVerified_Caller_Error_Not_Resent);
     RUN_TEST(test_STS_Bus_Init_Null_Clock);
@@ -426,7 +428,7 @@ int main(void) {
     RUN_TEST(test_STS_Torque_On_Not_Sent_Without_The_Mode);
     RUN_TEST(test_STS_Torque_On_Failed_Write_Not_Repeated);
     RUN_TEST(test_STS_Torque_On_When_Servo_Flags_Fault);
-    RUN_TEST(test_STS_Torque_On_Unreadable_Faulted_Mode_Is_Malformed);
+    RUN_TEST(test_STS_Torque_On_Faulted_Reply_Without_Mode_Is_Malformed);
     RUN_TEST(test_STS_Torque_On_Refuses_Broadcast);
     RUN_TEST(test_STS_Torque_On_Verified_Repeats_From_The_Mode);
     RUN_TEST(test_STS_Torque_On_Never_Starts_The_Motor_When_A_Packet_Is_Lost);

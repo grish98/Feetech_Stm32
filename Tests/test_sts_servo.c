@@ -1251,7 +1251,7 @@ void test_STS_SetTargetPosition_Success(void) {
 
 void test_STS_SetTargetPosition_Hardware_Fault(void) {
     const uint16_t target_pos = 2048U; 
-    const uint8_t hw_fault_code = STS_BIT_ERR_LOAD; 
+    const uint8_t hw_fault_code = STS_BIT_ERR_OVERLOAD;
     
     queue_mode_and_write_replies(STS_MODE_POSITION, hw_fault_code);
     sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos, MOVE_LIMIT, MOVE_RAMP);
@@ -1531,8 +1531,7 @@ void test_STS_GetPresentSpeed_Success(void) {
     uint8_t mock_payload[STS_DATA_LEN_16BIT];
 
     /* Test Positive Speed (CCW / Bit 15 = 0)
-     * Raw encoder register: magnitude 1500 ticks/s (0x05DC), bit 15 = 0 (CCW).
-     * Decoded = 1500 / 2 = 750 position steps/s (encoder runs at 2x position resolution). */
+     * The register holds steps per second: magnitude 1500 (0x05DC), bit 15 = 0 (CCW). */
     const uint16_t raw_bus_speed_ccw = 0x05DCU;
 
     mock_payload[0] = (uint8_t)(raw_bus_speed_ccw & 0xFFU);
@@ -1542,11 +1541,9 @@ void test_STS_GetPresentSpeed_Success(void) {
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN;
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_GetPresentSpeed(&test_servo, &actual_speed));
-    TEST_ASSERT_EQUAL_INT16(750, actual_speed);
+    TEST_ASSERT_EQUAL_INT16(1500, actual_speed);
 
-    /* Test Negative Speed (CW / Bit 15 = 1)
-     * Raw encoder register: magnitude 1500 ticks/s (0x05DC), bit 15 = 1 (CW) = 0x85DC.
-     * Decoded = -(1500 / 2) = -750 position steps/s. */
+    /* Test Negative Speed (CW / Bit 15 = 1): magnitude 1500 with bit 15 set = 0x85DC. */
     const uint16_t raw_bus_speed_cw = 0x85DCU;
 
     mock_payload[0] = (uint8_t)(raw_bus_speed_cw & 0xFFU);
@@ -1556,7 +1553,7 @@ void test_STS_GetPresentSpeed_Success(void) {
     dummy_uart_port.rx_len = EXPECTED_READ16_ACK_LEN;
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_GetPresentSpeed(&test_servo, &actual_speed));
-    TEST_ASSERT_EQUAL_INT16(-750, actual_speed);
+    TEST_ASSERT_EQUAL_INT16(-1500, actual_speed);
 }
 
 void test_STS_SetTargetAcceleration_Success(void) {
@@ -2007,25 +2004,50 @@ void test_STS_GetMovingStatus_Success(void) {
     TEST_ASSERT_EQUAL_UINT8(TEST_MOCK_STATUS_STOPPED, status_out);
 }
 
-void test_STS_Telemetry_Bubbles_Hardware_Error(void) {
-    uint8_t temp_out = 0;
-    const uint8_t mock_payload[PAYLOAD_LEN_1_BYTE] = {TEST_MOCK_TEMP_OVERHEAT_VAL}; 
-    
-    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, mock_payload, PAYLOAD_LEN_1_BYTE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN;
-
-    sts_result_t res = STS_GetPresentTemperature(&test_servo, &temp_out);
-    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, res); 
+static void queue_flagged_reply(uint8_t status, uint16_t raw, uint16_t len) {
+    const uint8_t data[PAYLOAD_LEN_2_BYTES] = { (uint8_t)(raw & 0xFFU), (uint8_t)(raw >> 8U) };
+    simulate_servo_response(TEST_VALID_ID, status, data, len, dummy_uart_port.rx_buffer);
+    dummy_uart_port.rx_len = (uint16_t)(EXPECTED_WRITE_ACK_LEN + len);
 }
 
-void test_STS_Telemetry_Preserves_State_On_Timeout(void) {
-    uint8_t voltage_out = TEST_SENTINEL_GARBAGE_U8; 
-    
-    dummy_uart_port.rx_len = TEST_ZERO_RX_LEN; 
+/* A servo that flags a fault still sends its values. Each has to arrive, and so has the news of the fault. */
+void test_STS_Telemetry_Value_Comes_With_Fault_Flag(void) {
+    uint16_t position = 0U;
+    int16_t  speed    = 0;
+    int16_t  load     = 0;
+    uint8_t  value    = 0U;
 
-    sts_result_t res = STS_GetPresentVoltage(&test_servo, &voltage_out);
-    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, res); 
-    TEST_ASSERT_EQUAL_UINT8(TEST_SENTINEL_GARBAGE_U8, voltage_out); 
+    /* The register and its bits as numbered in Feetech's table. */
+    TEST_ASSERT_EQUAL_HEX8(0x41U, STS_REG_STATUS_ERROR);
+    TEST_ASSERT_EQUAL_HEX8(0x01U, STS_BIT_ERR_VOLTAGE);
+    TEST_ASSERT_EQUAL_HEX8(0x02U, STS_BIT_ERR_ANGLE_SENSOR);
+    TEST_ASSERT_EQUAL_HEX8(0x04U, STS_BIT_ERR_OVERHEAT);
+    TEST_ASSERT_EQUAL_HEX8(0x08U, STS_BIT_ERR_OVERCURRENT);
+    TEST_ASSERT_EQUAL_HEX8(0x20U, STS_BIT_ERR_OVERLOAD);
+
+    queue_flagged_reply(STS_BIT_ERR_VOLTAGE, 2003U, PAYLOAD_LEN_2_BYTES);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_GetPresentPosition(&test_servo, &position));
+    TEST_ASSERT_EQUAL_UINT16(2003U, position);
+
+    queue_flagged_reply(STS_BIT_ERR_ANGLE_SENSOR, 3001U | STS_SPEED_DIRECTION_BIT, PAYLOAD_LEN_2_BYTES);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_GetPresentSpeed(&test_servo, &speed));
+    TEST_ASSERT_EQUAL_INT16(-3001, speed);
+
+    queue_flagged_reply(STS_BIT_ERR_OVERCURRENT, 300U | STS_LOAD_DIRECTION_BIT, PAYLOAD_LEN_2_BYTES);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_GetPresentLoad(&test_servo, &load));
+    TEST_ASSERT_EQUAL_INT16(300, load);
+
+    queue_flagged_reply(STS_BIT_ERR_OVERLOAD, TEST_MOCK_VOLTAGE_VAL, PAYLOAD_LEN_1_BYTE);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_GetPresentVoltage(&test_servo, &value));
+    TEST_ASSERT_EQUAL_UINT8(TEST_MOCK_VOLTAGE_VAL, value);
+
+    queue_flagged_reply(STS_BIT_ERR_OVERHEAT, TEST_MOCK_TEMP_OVERHEAT_VAL, PAYLOAD_LEN_1_BYTE);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_GetPresentTemperature(&test_servo, &value));
+    TEST_ASSERT_EQUAL_UINT8(TEST_MOCK_TEMP_OVERHEAT_VAL, value);
+
+    queue_flagged_reply(0x10U, 1U, PAYLOAD_LEN_1_BYTE);   /* a bit without a name is a fault too */
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_GetMovingStatus(&test_servo, &value));
+    TEST_ASSERT_EQUAL_UINT8(1U, value);
 }
 
 /* ==========================================================================
@@ -3580,7 +3602,8 @@ void test_STS_Write_Hardware_Status_Not_Retried(void) {
 
 typedef enum {
     RT_TX_FAIL, RT_TX_BUSY, RT_TX_RX_FAIL, RT_LOST, RT_STAGE1_RX_FAIL, RT_LEN_MISMATCH, RT_LEN_OVERSIZE,
-    RT_STAGE2_TIMEOUT, RT_STAGE2_RX_FAIL, RT_CHECKSUM, RT_HEADER, RT_ID_MISMATCH, RT_CLASS_COUNT
+    RT_STAGE2_TIMEOUT, RT_STAGE2_RX_FAIL, RT_CHECKSUM, RT_HEADER, RT_ID_MISMATCH,
+    RT_TX_HARDWARE, RT_STAGE1_HARDWARE, RT_STAGE2_HARDWARE, RT_CLASS_COUNT
 } rt_class_t;
 
 typedef struct {
@@ -3602,6 +3625,10 @@ static const rt_class_info_t rt_classes[RT_CLASS_COUNT] = {
     [RT_CHECKSUM]       = {"checksum", STS_ERR_CHECKSUM, 0U},
     [RT_HEADER]         = {"header", STS_ERR_HEADER, 0U},
     [RT_ID_MISMATCH]    = {"ID mismatch", STS_ERR_ID_MISMATCH, 0U},
+    /* A port must not return STS_ERR_HARDWARE. One that does has failed: the servo flagged nothing. */
+    [RT_TX_HARDWARE]     = {"transmit HARDWARE", STS_ERR_RX_FAIL, 0U},
+    [RT_STAGE1_HARDWARE] = {"stage 1 HARDWARE", STS_ERR_RX_FAIL, 0U},
+    [RT_STAGE2_HARDWARE] = {"stage 2 HARDWARE", STS_ERR_RX_FAIL, 0U},
 };
 
 /* First step for class c, corrupting a copy of the valid reply where the class needs it. */
@@ -3621,6 +3648,9 @@ static mock_step_t rt_failing_step(rt_class_t c, const uint8_t *valid, uint16_t 
         case RT_CHECKSUM:       rt_bad[len - 1U] ^= CORRUPT_CHECKSUM_MASK; break;
         case RT_HEADER:         rt_bad[IDX_HEADER_START] = RT_CORRUPT_BYTE; break;
         case RT_ID_MISMATCH:    rt_bad[STS_IDX_ID] = RT_FOREIGN_ID; break;
+        case RT_TX_HARDWARE:     step = (mock_step_t){ NULL, 0U, STS_ERR_HARDWARE }; break;
+        case RT_STAGE1_HARDWARE: script.rx_fail_call = 1U; script.rx_fail_result = STS_ERR_HARDWARE; break;
+        case RT_STAGE2_HARDWARE: script.rx_fail_call = 2U; script.rx_fail_result = STS_ERR_HARDWARE; break;
         default: break;
     }
     return step;
@@ -3819,15 +3849,21 @@ typedef struct {
     uint16_t    reply_len;
 } rt_api_t;
 
-static sts_result_t rt_get_position(sts_servo_t *s) { uint16_t v; return STS_GetPresentPosition(s, &v); }
-static sts_result_t rt_get_speed(sts_servo_t *s)    { int16_t v;  return STS_GetPresentSpeed(s, &v); }
-static sts_result_t rt_get_load(sts_servo_t *s)     { int16_t v;  return STS_GetPresentLoad(s, &v); }
-static sts_result_t rt_get_voltage(sts_servo_t *s)  { uint8_t v;  return STS_GetPresentVoltage(s, &v); }
-static sts_result_t rt_get_temp(sts_servo_t *s)     { uint8_t v;  return STS_GetPresentTemperature(s, &v); }
-static sts_result_t rt_get_moving(sts_servo_t *s)   { uint8_t v;  return STS_GetMovingStatus(s, &v); }
-static sts_result_t rt_read8(sts_servo_t *s)        { uint8_t v;  return STS_Read8(s, STS_REG_PRESENT_TEMP, &v); }
-static sts_result_t rt_read16(sts_servo_t *s)       { uint16_t v; return STS_Read16(s, STS_REG_PRESENT_POSITION, &v); }
-static sts_result_t rt_ping(sts_servo_t *s)         { return STS_servo_ping(s); }
+/* Each read starts with RT_UNTOUCHED in its variable; rt_value shows what is in there afterwards. */
+#define RT_UNTOUCHED                99
+static int32_t rt_value;
+#define RT_READ(fn, type, call) \
+    static sts_result_t fn(sts_servo_t *s) { type v = RT_UNTOUCHED; sts_result_t res = (call); rt_value = v; return res; }
+
+RT_READ(rt_get_position, uint16_t, STS_GetPresentPosition(s, &v))
+RT_READ(rt_get_speed, int16_t, STS_GetPresentSpeed(s, &v))
+RT_READ(rt_get_load, int16_t, STS_GetPresentLoad(s, &v))
+RT_READ(rt_get_voltage, uint8_t, STS_GetPresentVoltage(s, &v))
+RT_READ(rt_get_temp, uint8_t, STS_GetPresentTemperature(s, &v))
+RT_READ(rt_get_moving, uint8_t, STS_GetMovingStatus(s, &v))
+RT_READ(rt_read8, uint8_t, STS_Read8(s, STS_REG_PRESENT_TEMP, &v))
+RT_READ(rt_read16, uint16_t, STS_Read16(s, STS_REG_PRESENT_POSITION, &v))
+static sts_result_t rt_ping(sts_servo_t *s) { return STS_servo_ping(s); }
 
 static const rt_api_t rt_reads[] = {
     {"GetPresentPosition", rt_get_position, EXPECTED_READ16_ACK_LEN},
@@ -3869,6 +3905,39 @@ void test_STS_Every_Read_Function_Retried(void) {
         TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(script.tx_log[0], script.tx_log[1], script.tx_log_len[0], rt_reads[i].name);
         assert_len_outcome(NULL, 0U, 2U, 1U, (len_counters_t){1U, 1U, 1U, 0U}, rt_reads[i].name);
         TEST_ASSERT_EQUAL_UINT32_MESSAGE(EXPECTED_REPLY_TIMEOUT_MS, script.last_timeout_ms, rt_reads[i].name);
+    }
+}
+
+/* 0 would look like a servo at rest, so a failed read writes nothing, whatever went wrong. */
+void test_STS_Telemetry_Preserves_State_On_Any_Failure(void) {
+    const uint8_t one = 1U;
+    uint8_t valid8[EXPECTED_READ8_ACK_LEN];
+    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, &one, PAYLOAD_LEN_1_BYTE, valid8);
+
+    for (uint32_t i = 0U; rt_reads[i].call != rt_ping; i++) {   /* the ping is the last one and has no value */
+        const uint16_t len = rt_reads[i].reply_len;
+        for (uint32_t c = 0U; c < RT_CLASS_COUNT; c++) {
+            use_rt_bus(NULL, 0U, 0U);     /* builds len_valid before it is copied */
+            const mock_step_t step = rt_failing_step((rt_class_t)c, (len == EXPECTED_READ8_ACK_LEN) ? valid8 : len_valid, len);
+            script.steps = &step;
+            script.step_count = 1U;
+
+            TEST_ASSERT_EQUAL_INT_MESSAGE(rt_classes[c].code, rt_reads[i].call(&len_servo), rt_reads[i].name);
+            TEST_ASSERT_EQUAL_INT32_MESSAGE(RT_UNTOUCHED, rt_value, rt_reads[i].name);
+        }
+    }
+}
+
+/* Address and length from Feetech's table: another register would bring a wrong value that looks right. */
+void test_STS_Every_Read_Function_Asks_For_Its_Register(void) {
+    static const uint8_t asked[][2] = {
+        {0x38U, 2U}, {0x3AU, 2U}, {0x3CU, 2U}, {0x3EU, 1U}, {0x3FU, 1U}, {0x42U, 1U}, {0x3FU, 1U}, {0x38U, 2U},
+    };
+    for (uint32_t i = 0U; i < (uint32_t)(sizeof(asked) / sizeof(asked[0])); i++) {
+        use_rt_bus(NULL, 0U, 0U);
+
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_TIMEOUT, rt_reads[i].call(&len_servo), rt_reads[i].name);
+        TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(asked[i], &script.tx_log[0][STS_IDX_PARAM_START], 2U, rt_reads[i].name);
     }
 }
 
@@ -4554,34 +4623,72 @@ void test_STS_SetTorqueLimitVerified_Faulted_Servo_Match_Not_Resent(void) {
     assert_vw_traffic("WR", vw_id10, STS_REG_TORQUE_LIMIT);
 }
 
-/* A noise byte ahead of a short faulted status packet: the parser finds the packet, but the reply in rx_buf
- * does not start at its header, so no value can be trusted and the read-back is not confirmed. */
+/* A noise byte ahead of a status packet without data. The packet's ID (3) then stands where the length byte is
+ * expected and passes for the length of an 8-bit read. The length check lets the reply through, but it holds no
+ * value. */
 #define VW_NOISE_ID                 3U
-void test_STS_Write8Verified_Unreadable_Faulted_Reply_Is_Verify(void) {
+static uint8_t vw_no_data[EXPECTED_READ8_ACK_LEN];
+
+static mock_step_t vw_no_data_reply(uint8_t status) {
+    vw_no_data[0] = 0x00U;                              /* noise byte */
+    simulate_servo_response(VW_NOISE_ID, status, NULL, PAYLOAD_LEN_NONE, &vw_no_data[1]);
+    return (mock_step_t){vw_no_data, EXPECTED_READ8_ACK_LEN, STS_OK};
+}
+
+/* Torque off must not count as confirmed by a reply that does not tell. */
+void test_STS_Write8Verified_Reply_Without_Value_Is_Not_Confirmed(void) {
     uint8_t ack[EXPECTED_WRITE_ACK_LEN];
-    uint8_t status[EXPECTED_WRITE_ACK_LEN];
-    uint8_t frame[EXPECTED_READ8_ACK_LEN];
     simulate_servo_response(VW_NOISE_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, ack);
-    simulate_servo_response(VW_NOISE_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, status);
-    frame[0] = 0x00U;                                   /* noise byte */
-    memcpy(&frame[1], status, sizeof(status));
-    const mock_step_t steps[] = { {ack, EXPECTED_WRITE_ACK_LEN, STS_OK}, {frame, EXPECTED_READ8_ACK_LEN, STS_OK} };
-    const uint8_t ids[] = {VW_NOISE_ID, VW_NOISE_ID};
-    use_vw_bus(steps, VW_COUNT(steps));
-    vw_from_id(VW_NOISE_ID);
+    const uint8_t statuses[] = {STS_STATUS_OK, STS_BIT_ERR_OVERHEAT};
+    const uint8_t ids[] = {VW_NOISE_ID, VW_NOISE_ID, VW_NOISE_ID, VW_NOISE_ID};
+    for (uint32_t i = 0U; i < VW_COUNT(statuses); i++) {
+        const mock_step_t no_data = vw_no_data_reply(statuses[i]);
+        const mock_step_t steps[] = { {ack, EXPECTED_WRITE_ACK_LEN, STS_OK}, no_data, no_data, no_data };
+        use_vw_bus(steps, VW_COUNT(steps));
+        vw_from_id(VW_NOISE_ID);
 
-    /* The noise byte shifts the packet's ID (3) into the length position: stage 1 accepts 7 bytes. */
-    TEST_ASSERT_EQUAL_HEX8(VW_NOISE_ID, frame[IDX_LENGTH_BYTE]);
-    /* The value written equals the byte a misaligned read would take (the status, 0x04): only the alignment
-     * check stops a false confirmation. */
-    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_Write8Verified(&len_servo, STS_REG_ACCELERATION, STS_BIT_ERR_OVERHEAT));
-    assert_vw_traffic("WR", ids, STS_REG_ACCELERATION);
+        TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_Write8Verified(&len_servo, STS_REG_TORQUE_ENABLE, VW_TORQUE_OFF));
+        assert_vw_traffic("WRRR", ids, STS_REG_TORQUE_ENABLE);
+    }
+}
 
-    /* Writing 0: no value at all may be taken from the unreadable reply. */
-    use_vw_bus(steps, VW_COUNT(steps));
-    vw_from_id(VW_NOISE_ID);
-    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_Write8Verified(&len_servo, STS_REG_ACCELERATION, 0U));
-    assert_vw_traffic("WR", ids, STS_REG_ACCELERATION);
+/* Such a reply is no answer, so the read is repeated, and without a better one it writes nothing. */
+void test_STS_Read_Reply_Without_Value_Is_Retried(void) {
+    const uint8_t data[STS_DATA_LEN_16BIT] = {0x34U, 0x12U};
+    const uint8_t statuses[] = {STS_STATUS_OK, STS_BIT_ERR_OVERHEAT};
+    for (uint32_t i = 0U; i < VW_COUNT(statuses); i++) {
+        uint8_t good8[EXPECTED_READ8_ACK_LEN];
+        uint8_t value8 = TEST_SENTINEL_GARBAGE_U8;
+        simulate_servo_response(VW_NOISE_ID, STS_STATUS_OK, data, STS_DATA_LEN_8BIT, good8);
+        const mock_step_t no_data = vw_no_data_reply(statuses[i]);
+        const mock_step_t steps8[] = { no_data, no_data, no_data, no_data, {good8, EXPECTED_READ8_ACK_LEN, STS_OK} };
+        use_vw_bus(steps8, VW_COUNT(steps8));
+        vw_from_id(VW_NOISE_ID);
+
+        TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_Read8(&len_servo, STS_REG_PRESENT_TEMP, &value8));
+        TEST_ASSERT_EQUAL_UINT8(TEST_SENTINEL_GARBAGE_U8, value8);
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_Read8(&len_servo, STS_REG_PRESENT_TEMP, &value8));
+        TEST_ASSERT_EQUAL_HEX8(0x34U, value8);
+        assert_len_outcome(NULL, 0U, 5U, 3U, (len_counters_t){2U, 3U, 1U, 1U}, "8 bits");
+
+        /* The same for 16 bits, with half the value: here the ID is 4. */
+        const uint8_t id16 = VW_NOISE_ID + 1U;
+        uint8_t  half[EXPECTED_READ16_ACK_LEN] = {0};
+        uint8_t  good16[EXPECTED_READ16_ACK_LEN];
+        uint16_t value16 = LEN_POSITION_SENTINEL;
+        simulate_servo_response(id16, statuses[i], data, STS_DATA_LEN_8BIT, &half[1]);
+        simulate_servo_response(id16, STS_STATUS_OK, data, STS_DATA_LEN_16BIT, good16);
+        const mock_step_t cut = {half, EXPECTED_READ16_ACK_LEN, STS_OK};
+        const mock_step_t steps16[] = { cut, cut, cut, cut, {good16, EXPECTED_READ16_ACK_LEN, STS_OK} };
+        use_vw_bus(steps16, VW_COUNT(steps16));
+        vw_from_id(id16);
+
+        TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_Read16(&len_servo, STS_REG_PRESENT_POSITION, &value16));
+        TEST_ASSERT_EQUAL_HEX16(LEN_POSITION_SENTINEL, value16);
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_Read16(&len_servo, STS_REG_PRESENT_POSITION, &value16));
+        TEST_ASSERT_EQUAL_HEX16(0x1234U, value16);
+        assert_len_outcome(NULL, 0U, 5U, 3U, (len_counters_t){2U, 3U, 1U, 1U}, "16 bits");
+    }
 }
 
 /* A transport caller error fails the same way again: reported, with no re-send. */
@@ -5163,7 +5270,7 @@ void test_STS_Gap_Missing_Clock_Refuses_The_Write(void) {
  * reads the mode and sets that goal to 0 before it turns torque on.
  * ========================================================================== */
 
-#define TON_OLD_SPEED               500U
+#define TON_OLD_SPEED               512U   /* 0x0200: only the high byte tells it from 0 */
 #define TON_OLD_PWM                 300U
 #define TON_MAX_PACKETS             GAP_MAX_TX
 
@@ -5459,19 +5566,19 @@ void test_STS_Torque_On_When_Servo_Flags_Fault(void) {
     assert_packets("Mst", "flag on the 0 only");
 }
 
-/* A flagged reply behind a noise byte carries no readable mode: STS_ERR_HARDWARE would read as "torque is on". */
-void test_STS_Torque_On_Unreadable_Faulted_Mode_Is_Malformed(void) {
-    uint8_t frame[EXPECTED_READ8_ACK_LEN] = {0};   /* noise byte, then a short status packet from ID 3 */
-    simulate_servo_response(VW_NOISE_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, &frame[1]);
-    const mock_step_t steps[] = { {frame, EXPECTED_READ8_ACK_LEN, STS_OK}, {frame, EXPECTED_READ8_ACK_LEN, STS_OK},
-                                  {frame, EXPECTED_READ8_ACK_LEN, STS_OK} };
-    const uint8_t ids[] = {VW_NOISE_ID, VW_NOISE_ID, VW_NOISE_ID};
+/* A flagged reply without the mode in it: STS_ERR_HARDWARE would read as "torque is on". */
+void test_STS_Torque_On_Faulted_Reply_Without_Mode_Is_Malformed(void) {
+    const mock_step_t no_data = vw_no_data_reply(STS_BIT_ERR_OVERHEAT);
+    const mock_step_t steps[] = { no_data, no_data, no_data, no_data, no_data, no_data, no_data, no_data, no_data };
+    uint8_t ids[VW_COUNT(steps)];
+    memset(ids, VW_NOISE_ID, sizeof(ids));
     use_vw_bus(steps, VW_COUNT(steps));
     vw_from_id(VW_NOISE_ID);
 
+    /* Three attempts at the mode each time; the verified form asks for it twice. */
     TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
     TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
-    assert_vw_traffic("RRR", ids, STS_REG_OPERATION_MODE);
+    assert_vw_traffic("RRRRRRRRR", ids, STS_REG_OPERATION_MODE);
 }
 
 /* No servo answers a broadcast, so nobody's mode is known. Torque off by broadcast still goes out. */

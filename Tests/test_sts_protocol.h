@@ -12,7 +12,7 @@
  * Test Groups:
  * 1. Checksum Verification (7 tests): Algorithm accuracy and boundary safety.
  * 2. Packet Creation (11 tests): Packet encoding and buffer safety.
- * 3. Packet Parsing (15 tests): Rejection of malformed or invalid packets.
+ * 3. Packet Parsing (18 tests): Rejection of malformed or invalid packets.
  * 4. Protocol Intergration (5 tests): Recovery from noise and false headers.
  *
  * @note All functions conform to the Unity Test Framework signature: void func(void).
@@ -55,13 +55,14 @@ extern void test_CreatePacket_InvalidIDRange(void);
 extern void test_ParseResponse_ValidPosition(void);
 extern void test_ParseResponse_HardwareError(void);
 extern void test_ParseResponse_HardwareError_With_Noise_Prefix(void);
-extern void test_ParseResponse_HardwareError_ParamLen_Zeroed(void);
+extern void test_ParseResponse_HardwareError_Keeps_Params(void);
+extern void test_ParseResponse_HardwareError_Wrong_Checksum(void);
 extern void test_ParseResponse_IDMismatch(void);
 extern void test_ParseResponse_ChecksumError(void);
 extern void test_ParseResponse_MinimumLength(void);
 extern void test_ParseResponse_LengthMismatch(void);
 extern void test_ParseResponse_NullGuards(void);
-extern void test_ParseResponse_OverloadError(void);
+extern void test_ParseResponse_OvercurrentError(void);
 extern void test_ParseResponse_OutputBufferSafety(void);
 extern void test_ParseResponse_HeaderError_FirstByte(void);
 extern void test_ParseResponse_HeaderError_SecondByte(void);

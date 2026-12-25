@@ -148,13 +148,12 @@ sts_result_t STS_GetPresentSpeed(sts_servo_t *servo, int16_t *speed_out) {
     uint16_t raw_val = 0U;
     sts_result_t res = STS_Read16(servo, STS_REG_PRESENT_SPEED, &raw_val);
 
-    if (res == STS_OK) {
-        /* Encoder runs at 2× position resolution; divide raw ticks/s by 2 to get steps/s. */
-        int16_t true_speed = (int16_t)((raw_val & STS_SPEED_MAGNITUDE_MASK) / 2U);
+    if (res == STS_OK || res == STS_ERR_HARDWARE) {
+        int16_t magnitude = (int16_t)(raw_val & STS_SPEED_MAGNITUDE_MASK);
         if (raw_val & STS_SPEED_DIRECTION_BIT) {
-            *speed_out = -true_speed;
+            *speed_out = -magnitude;
         } else {
-            *speed_out = true_speed;
+            *speed_out = magnitude;
         }
     }
     return res;
@@ -215,7 +214,7 @@ sts_result_t STS_GetPresentLoad(sts_servo_t *servo, int16_t *load_out) {
     uint16_t raw_load = 0U;
     sts_result_t res = STS_Read16(servo, STS_REG_PRESENT_LOAD, &raw_load);
 
-    if (res == STS_OK) {
+    if (res == STS_OK || res == STS_ERR_HARDWARE) {
         int16_t magnitude = (int16_t)(raw_load & STS_LOAD_MAGNITUDE_MASK);
 
         if (raw_load & STS_LOAD_DIRECTION_BIT) {

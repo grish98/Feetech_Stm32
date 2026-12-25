@@ -14,7 +14,7 @@
  *    algorithm, handling of maximum sums, and null-pointer safety.
  * 2. Packet Serialisation (11 tests): Validation of command construction,
  *    broadcast ID handling, and buffer boundary constraints.
- * 3. Parser Robustness (15 tests): Verification of error rejection for
+ * 3. Parser Robustness (18 tests): Verification of error rejection for
  *    ID mismatches, hardware faults, and malformed length fields.
  * 4. Synchronization and Integration (5 tests): Stress-testing the
  *    sliding-window seeker against leading noise and false-header triggers
@@ -292,7 +292,7 @@ void test_ParseResponse_HardwareError(void) {
     // CS: ~(01 + 02 + 04) = ~0x07 = 0xF8
     uint8_t rx[] = {STS_HEADER, STS_HEADER, TEST_ID_DEFAULT, 0x02U, 0x04U, 0xF8U};
     uint8_t out_data[10] = {0U};
-    uint16_t out_len = 0xFFFFU; // Sentinel: zeroed on any failure after the NULL checks
+    uint16_t out_len = 0xFFFFU; // Sentinel: must be overwritten with 0
 
     sts_result_t result = sts_parse_response(
         TEST_ID_DEFAULT, rx, (uint16_t)sizeof(rx), out_data, (uint16_t)sizeof(out_data), &out_len);
@@ -313,7 +313,7 @@ void test_ParseResponse_HardwareError_With_Noise_Prefix(void) {
         STS_HEADER, STS_HEADER, TEST_ID_DEFAULT, 0x02U, 0x04U, 0xF8U
     };
     uint8_t out_data[10] = {0U};
-    uint16_t out_len = 0xFFFFU; // Sentinel: zeroed on any failure after the NULL checks
+    uint16_t out_len = 0xFFFFU; // Sentinel: must be overwritten with 0
 
     sts_result_t result = sts_parse_response(
         TEST_ID_DEFAULT, rx, (uint16_t)sizeof(rx),
@@ -323,16 +323,38 @@ void test_ParseResponse_HardwareError_With_Noise_Prefix(void) {
     TEST_ASSERT_EQUAL_UINT16(0U, out_len);
 }
 
-void test_ParseResponse_HardwareError_ParamLen_Zeroed(void) {
-    uint8_t rx[] = {STS_HEADER, STS_HEADER, TEST_ID_DEFAULT, 0x02U, 0x04U, 0xF8U};
+void test_ParseResponse_HardwareError_Keeps_Params(void) {
+    /* Noise, then a reply with data from a servo that flags a voltage fault.
+     * CS: ~(01 + 04 + 01 + 0A + 05) = ~0x15 = 0xEA */
+    const uint8_t rx[] = {
+        0x00U, 0xAAU,
+        STS_HEADER, STS_HEADER, TEST_ID_DEFAULT, 0x04U, 0x01U, 0x0AU, 0x05U, 0xEAU
+    };
     uint8_t out_data[10] = {0U};
-    uint16_t out_len = 0xFFFFU; // Intentionally non-zero
+    uint16_t out_len = 0U;
 
     TEST_ASSERT_EQUAL(STS_ERR_HARDWARE,
         sts_parse_response(TEST_ID_DEFAULT, rx, (uint16_t)sizeof(rx),
                            out_data, (uint16_t)sizeof(out_data), &out_len));
 
+    TEST_ASSERT_EQUAL_UINT16(2U, out_len);
+    TEST_ASSERT_EQUAL_HEX8(0x0AU, out_data[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x05U, out_data[1]);
+}
+
+/* The flag does not make a spoiled reply valid: on the way 0x05 became 0x0D. */
+void test_ParseResponse_HardwareError_Wrong_Checksum(void) {
+    const uint8_t rx[] = {STS_HEADER, STS_HEADER, TEST_ID_DEFAULT, 0x04U, 0x01U, 0x0AU, 0x0DU, 0xEAU};
+    uint8_t out_data[2] = {0xEEU, 0xEEU};
+    uint16_t out_len = 0xFFFFU;
+
+    TEST_ASSERT_EQUAL(STS_ERR_CHECKSUM,
+        sts_parse_response(TEST_ID_DEFAULT, rx, (uint16_t)sizeof(rx),
+                           out_data, (uint16_t)sizeof(out_data), &out_len));
+
     TEST_ASSERT_EQUAL_UINT16(0U, out_len);
+    TEST_ASSERT_EQUAL_HEX8(0xEEU, out_data[0]);
+    TEST_ASSERT_EQUAL_HEX8(0xEEU, out_data[1]);
 }
 
 void test_ParseResponse_IDMismatch(void) {
@@ -411,12 +433,12 @@ void test_ParseResponse_NullGuards(void) {
                            out_data, (uint16_t)sizeof(out_data), NULL));
 }
 
-void test_ParseResponse_OverloadError(void) {
-    // Status byte = 0x08 (Overload error bit set)
+void test_ParseResponse_OvercurrentError(void) {
+    // Status byte = 0x08 (over-current bit set)
     // CS: ~(01 + 02 + 08) = ~0x0B = 0xF4
     uint8_t rx[] = {STS_HEADER, STS_HEADER, TEST_ID_DEFAULT, 0x02U, 0x08U, 0xF4U};
     uint8_t out_data[10] = {0U};
-    uint16_t out_len = 0xFFFFU; // Sentinel: zeroed on any failure after the NULL checks
+    uint16_t out_len = 0xFFFFU; // Sentinel: must be overwritten with 0
 
     sts_result_t result = sts_parse_response(
         TEST_ID_DEFAULT, rx, (uint16_t)sizeof(rx), out_data, (uint16_t)sizeof(out_data), &out_len);
@@ -533,6 +555,15 @@ void test_ParseResponse_OutputBufferSafety(void) {
     TEST_ASSERT_EQUAL_UINT16(0U, param_len); // Zeroed on any failure after the NULL checks
 
     TEST_ASSERT_EQUAL_HEX8(0xEEU, small_param_buf[0]); 
+    TEST_ASSERT_EQUAL_HEX8(0xEEU, small_param_buf[1]);
+
+    // The same packet with a fault flagged: its data is copied too, so it must fit too
+    rx[STS_IDX_STATUS] = 0x04U;
+    rx[(uint16_t)sizeof(rx) - 1U] = (uint8_t)(checksum - 0x04U);
+    TEST_ASSERT_EQUAL(STS_ERR_BUF_TOO_SMALL, sts_parse_response(
+        TEST_ID_DEFAULT, rx, (uint16_t)sizeof(rx), small_param_buf, (uint16_t)sizeof(small_param_buf), &param_len));
+    TEST_ASSERT_EQUAL_UINT16(0U, param_len);
+    TEST_ASSERT_EQUAL_HEX8(0xEEU, small_param_buf[0]);
     TEST_ASSERT_EQUAL_HEX8(0xEEU, small_param_buf[1]);
 }
 

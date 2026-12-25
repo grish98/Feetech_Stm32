@@ -49,7 +49,7 @@
  */
 #define STS_REG_ID              0x05 /**< Servo ID (0-253). Written only by STS_SetID; other writes are refused */
 #define STS_REG_BAUDRATE        0x06 /**< Communication speed selector */
-#define STS_REG_RETURN_DELAY    0x07 /**< Delay time before status return (0.5us units) */
+#define STS_REG_RETURN_DELAY    0x07 /**< Reserved in Feetech's current table; before, answer delay in 2 us units */
 #define STS_REG_RESPONSE_LEVEL  0x08 /**< Which commands are answered. The tested servo has 1 and acknowledges writes too; leave it, the driver needs the answers */
 #define STS_REG_MIN_ANGLE_LIMIT 0x09 /**< CW angle limit (2 bytes) */
 #define STS_REG_MAX_ANGLE_LIMIT 0x0B /**< CCW angle limit (2 bytes) */
@@ -84,24 +84,26 @@
  * @{ 
  */
 #define STS_REG_PRESENT_POSITION 0x38 /**< Current encoder position (2 bytes) */
-#define STS_REG_PRESENT_SPEED    0x3A /**< Current rotational speed (2 bytes) */
+#define STS_REG_PRESENT_SPEED    0x3A /**< Current speed (2 bytes, see STS_GetPresentSpeed, bit 15 is the direction) */
 #define STS_REG_PRESENT_LOAD     0x3C /**< Current motor load (2 bytes) */
 #define STS_REG_PRESENT_VOLTAGE  0x3E /**< Current input voltage (0.1V units) */
 #define STS_REG_PRESENT_TEMP     0x3F /**< Internal temperature (°C) */
 #define STS_REG_ASYNC_WRITE_FLAG 0x40 /**< Status of buffered RegWrite */
-#define STS_REG_STATUS_ERROR     0x41 /**< Hardware error */
-#define STS_REG_MOVING_FLAG      0x42 /**< 1: Moving, 0: Target reached */
+#define STS_REG_STATUS_ERROR     0x41 /**< The faults that the servo flags, as STS_BIT_ERR_ bits */
+#define STS_REG_MOVING_FLAG      0x42 /**< 1: Moving, 0: At rest, not always at the goal */
 #define STS_REG_TORQUE_LIMIT    0x30 /**< Dynamic output torque limit (2 bytes, 0-1000) */
 /** @} */
 
 /** * @name Hardware Error Bitmasks (Address 0x41)
+ * @brief The status byte of every reply has them too; STS_ERR_HARDWARE means that it is not 0.
  * @{ 
  */
  #define STS_STATUS_OK        0x00U /**< No hardware errors */
-#define STS_BIT_ERR_VOLTAGE  (1 << 0) /**< Voltage outside safety limits */
-#define STS_BIT_ERR_TEMP     (1 << 1) /**< Internal temperature sensor fault */
-#define STS_BIT_ERR_OVERHEAT (1 << 2) /**< Over-temperature detected */
-#define STS_BIT_ERR_LOAD     (1 << 3) /**< Overload/Stall detected */
+#define STS_BIT_ERR_VOLTAGE      (1 << 0) /**< Voltage outside safety limits */
+#define STS_BIT_ERR_ANGLE_SENSOR (1 << 1) /**< Angle sensor fault: do not rely on position and speed */
+#define STS_BIT_ERR_OVERHEAT     (1 << 2) /**< Over-temperature detected */
+#define STS_BIT_ERR_OVERCURRENT  (1 << 3) /**< Motor current too high */
+#define STS_BIT_ERR_OVERLOAD     (1 << 5) /**< Load too high for too long, a stall for example */
 /** @} */
 
 /** * @name Common State Values 
@@ -127,9 +129,9 @@
  *         STS_SPEED_DIRECTION_BIT. */
 #define STS_PWM_DIRECTION_BIT     0x0400U
 
-/** * @name Load Register Bitmasks (Address 0x2A)
+/** * @name Load Register Bitmasks (Address 0x3C)
  * @brief Masks for parsing present load telemetry.
- * @(
+ * @{
  */
 #define STS_LOAD_DIRECTION_BIT    0x0400U  /**< Bit 10: 0 = CW (Negative), 1 = CCW (Positive) */
 #define STS_LOAD_MAGNITUDE_MASK   0x03FF   /**< Bits 0-9: Raw load magnitude value */
