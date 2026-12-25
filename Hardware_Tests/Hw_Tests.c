@@ -48,6 +48,7 @@
 #define ACCEL_TRACE_SAMPLES    20U    // one sample per ACCEL_TRACE_PERIOD_MS covers the 8 s move timeout
 #define ACCEL_TRACE_PERIOD_MS  500U
 #define ACCEL_SLOW_MOVE_MS     3500U  // the move takes about 2610 ms; much longer ones are traced
+#define MODE_CHANGE_COMMANDS   2U     // the lock read and the mode written; more if the lock was open
 #define MIN_TORQUE_OFF_MOVE    1000U  // steps in 500 ms; measured 1980 to 1985, and 112 to 473 when the servo had dropped a write before it
 #define MOVING_TEST_TARGET     2000U  // mid-range stop position; avoids overshoot at the edge (position 0)
 
@@ -127,6 +128,23 @@ static sts_result_t CheckMoveSettings(sts_servo_t *servo, const char *label, uin
     if (r_limit != STS_OK) { return r_limit; }
     if (r_ramp != STS_OK)  { return r_ramp; }
     return (limit_rb == limit && ramp_rb == ramp) ? STS_OK : STS_ERR_HARDWARE;
+}
+
+/* Selects a mode as an application does. The driver has to check the lock each time: with it open the servo would save the mode. */
+static sts_result_t CheckModeChange(sts_servo_t *servo, uint32_t mode) {
+    uint32_t before = servo->bus->total_transactions;
+    sts_result_t res = STS_SetOperatingMode(servo, mode);
+    uint32_t commands = servo->bus->total_transactions - before;
+    uint8_t mode_rb = 0xFFU;
+    uint8_t lock_rb = 0xFFU;
+    sts_result_t r_mode = STS_Read8(servo, STS_REG_OPERATION_MODE, &mode_rb);
+    sts_result_t r_lock = STS_Read8(servo, STS_REG_SETTINGS_LOCK, &lock_rb);
+    SEGGER_RTT_printf(0, ">> Mode change to %d: result %d, %d commands  mode=%d (read result %d)  lock=%d (read result %d)\n",
+                      (int)mode, (int)res, (int)commands, (int)mode_rb, (int)r_mode, (int)lock_rb, (int)r_lock);
+    if (res != STS_OK)    { return res; }
+    if (r_mode != STS_OK) { return r_mode; }
+    if (r_lock != STS_OK) { return r_lock; }
+    return (commands == MODE_CHANGE_COMMANDS && mode_rb == mode && lock_rb == STS_LOCK_CLOSED) ? STS_OK : STS_ERR_HARDWARE;
 }
 
 static sts_result_t Test_Pos(sts_servo_t *servo) {
@@ -519,6 +537,20 @@ static sts_result_t Test_Torque(sts_servo_t *servo) {
     TEST_ASSERT(reads_res == STS_OK && torque_after_cmd == TORQUE_ON && moved > MIN_TORQUE_OFF_MOVE, 26,
                 (reads_res != STS_OK) ? reads_res : STS_ERR_HARDWARE,
                 "Goal write with torque off did not turn torque on, or the servo moved too slowly");
+
+    /* Not before test 26: a mode change clears limit and ramp, which would hide a dropped write from it. */
+    PREP_CHECK(STS_SetTorqueEnableVerified(servo, TORQUE_OFF), 45, "Torque off before the mode change failed");
+    HAL_Delay(50);
+
+    /* With torque off no mode can start the motor. */
+    sts_result_t away_res = CheckModeChange(servo, STS_MODE_SPEED);
+    sts_result_t back_res = CheckModeChange(servo, STS_MODE_POSITION);
+    if (back_res != STS_OK) {
+        (void)STS_SetOperatingModeVerified(servo, STS_MODE_POSITION); /* the teardown and the next run need it */
+    }
+    HAL_Delay(DELAY_POLL_INTERVAL);
+    res = (away_res != STS_OK) ? away_res : back_res;
+    TEST_ASSERT(res == STS_OK, 45, res, "Mode change failed, or the lock was open, not checked or not closed");
 
     res = STS_SetTorqueEnable(servo, TORQUE_ON);
     TEST_ASSERT(res == STS_OK, 27, res, "UART Tx Failed: Re-enable Torque");

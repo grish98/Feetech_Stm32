@@ -52,12 +52,12 @@ On STM32, `HAL_GetTick` fits directly, as long as interrupts are enabled and the
 
 | Driver called | What happens |
 | --- | --- |
-| With interrupts disabled, or from a handler of priority 0 or 1 | A call that reaches `transmit` never returns: it waits for the DMA and USART2 interrupts, which have priorities 0 and 1. A write that has to wait for the gap is refused before that, unless it turns torque off. `STS_SetTorqueEnable` with 1 and the position and step moves read the mode first, so they do not return here either. |
+| With interrupts disabled, or from a handler of priority 0 or 1 | A call that reaches `transmit` never returns: it waits for the DMA and USART2 interrupts, which have priorities 0 and 1. A write that has to wait for the gap is refused before that, unless it turns torque off. `STS_SetTorqueEnable` with 1, the position and step moves, `STS_SetID`, `STS_SaveSetting` and the writes to a setting read first, so they do not return here either. |
 | From a handler of priority 2 to 15 | The call returns if the servo answers, so a quick test passes. A write that has to wait for the gap is refused, or sent late if it turns torque off, as described next. In speed and PWM mode `STS_SetTorqueEnable` with 1 contains such a write and returns `STS_ERR_CLOCK`. Torque is then on and the motor stops or stays at rest, unless that servo got another motion write in the same handler or less than 2 ms before it: then the 0 is refused as well, and a motor that turns keeps turning. If a reply is lost, the call never returns. |
 
 If the clock does not advance while a write has to wait, the driver gives up after `STS_CLOCK_MAX_POLLS` (100000) clock reads and returns `STS_ERR_CLOCK` without sending the write. A write of 0 to torque enable is sent anyway, after the same wait. Every write that has to wait takes this time again, including a repeated torque off. Measured at 72 MHz with a stopped clock, it is 0.05 s with the driver compiled at `-Os`, as in a Release build, and 0.1 s in a Debug build. A working clock must advance 2 ms within that many reads, which it does unless one read takes less than about 20 ns; a build for a faster processor can define a larger value.
 
-The wait polls the clock and does not yield. The driver needs no delay function. Your own `receive` also needs some way to enforce `timeout_ms`, and how you obtain it is up to you. If it uses the same clock, as the STM32 port does, a lost reply is never timed out while that clock stands still.
+The wait polls the clock and does not yield. The driver waits in the same way after a save that was not acknowledged, until 500 ms after the write: up to half a second if a disturbance ended the reception early, hardly at all after a timeout. With a stopped clock it goes on after `STS_CLOCK_MAX_POLLS` reads there, and returns the error of the save. The driver needs no delay function. Your own `receive` also needs some way to enforce `timeout_ms`, and how you obtain it is up to you. If it uses the same clock, as the STM32 port does, a lost reply is never timed out while that clock stands still.
 
 `sts_ports_stm32.h` declares two timing functions:
 
@@ -95,7 +95,7 @@ Each stage must receive exactly `len` bytes into `data`, or fail.
 
 **Known exception:** the STM32 port does not meet this yet. It captures the whole reply into `bus->rx_buf` by DMA, ignores `data` and `len`, and returns `STS_OK` on both stages once at least four bytes have arrived. A reply cut short can therefore reach the parser with bytes that never arrived; because the engine clears `rx_buf` before each transmit, those bytes read as zero rather than as an earlier reply. The planned rewrite of the port's receive path removes this exception.
 
-`timeout_ms` is supplied per command and defaults to `STS_DEFAULT_TIMEOUT_MS` (10 ms). Return `STS_ERR_TIMEOUT` when it expires. A read retries after a timeout; a write returns it.
+`timeout_ms` is supplied per command and defaults to `STS_DEFAULT_TIMEOUT_MS` (10 ms). When a servo saves a setting or its ID, it is `STS_SAVE_TIMEOUT_MS` (500 ms) for that one write, so do not cap it: the servo stays silent until the value is saved. Return `STS_ERR_TIMEOUT` when it expires. A read retries after a timeout; a write returns it.
 
 ## Half-duplex turnaround
 
@@ -139,7 +139,7 @@ Return these from the callbacks. The right-hand column is what the engine does w
 | `STS_ERR_TIMEOUT` | No response within `timeout_ms` | A read retries if attempts remain; a write returns it |
 | `STS_ERR_NULL_PTR` | `bus` or `data` was `NULL` | Returned at once: the fault is a caller bug |
 
-Codes the port should **not** invent: `STS_ERR_HARDWARE`, `STS_ERR_CHECKSUM`, `STS_ERR_MALFORMED`, and `STS_ERR_ID_MISMATCH` are produced by the protocol layer from packet content. A transport that returns them would misreport a wiring fault as a servo fault. `STS_ERR_CLOCK` is the engine's own: it tells the caller that a write was not sent. `STS_ERR_VERIFY` and `STS_ERR_MODE` belong to the commands above it.
+Codes the port should **not** invent: `STS_ERR_HARDWARE`, `STS_ERR_CHECKSUM`, `STS_ERR_MALFORMED`, and `STS_ERR_ID_MISMATCH` are produced by the protocol layer from packet content. A transport that returns them would misreport a wiring fault as a servo fault. `STS_ERR_CLOCK` is the engine's own: it tells the caller that a write was not sent. `STS_ERR_VERIFY`, `STS_ERR_MODE`, `STS_ERR_TORQUE_ON` and `STS_ERR_ID_IN_USE` belong to the commands above it.
 
 Any result other than `STS_OK` or `STS_ERR_HARDWARE` on the final attempt increments `bus->hard_failures`. A write refused with `STS_ERR_CLOCK` was never attempted and raises no counter, so a stopped clock shows only in the return codes. Keeping the mapping accurate is what makes the reliability counters meaningful.
 
@@ -147,16 +147,17 @@ Any result other than `STS_OK` or `STS_ERR_HARDWARE` on the final attempt increm
 
 The command engine is not thread-safe. Its two entry points, `sts_execute_command` (writes) and `sts_execute_read` (reads and ping), share `tx_buf` and `rx_buf` across all servos on a bus with no locking, so two concurrent transactions on one bus will corrupt each other. The parser being stateless does not change this; the buffers are the shared resource.
 
-For an RTOS port, hold a per-bus mutex around each whole driver call, instead of in the two entry points. If they keep a lock of their own, the mutex must be recursive. Position and step moves, torque on, the selection of PWM mode and the verified functions send several transactions, and nothing from another task may land between them:
+For an RTOS port, hold a per-bus mutex around each whole driver call, instead of in the two entry points. If they keep a lock of their own, the mutex must be recursive. Position and step moves, torque on, every write to a setting (registers below 0x28, the mode included), `STS_SaveSetting`, `STS_SetID` and the verified functions send several transactions, and nothing from another task may land between them:
 
 - A torque off from another task that gets in between is undone by the last write, although both calls return `STS_OK`.
 - If another task selects position or step mode and sets a speed limit in between, torque on can overwrite that limit with 0. A mode set in between can be overwritten by the mode that the interrupted call selects.
 - A mode that another task selects between the mode read and the move is not noticed: in speed mode the move turns the wheel, and in position mode a step is a place.
+- While `STS_SaveSetting` or `STS_SetID` has the servo's lock open, a setting that another task writes would be saved. Or it closes the lock, and the save returns `STS_OK` although nothing was saved.
 - The value in a reply that flags a fault is read from `rx_buf` after its transaction has ended. Another task's reply in that buffer can then be taken for the mode, and the motor starts with its old goal.
 
 The mutex does not make torque off a lock: a goal, speed or PWM that a task sends after another task's torque off turns torque on again and moves the motor. Preventing that is up to the application, for example with a stop flag that is set before the torque off and that each task checks after it has taken the mutex.
 
-A write that has to wait for the gap holds the mutex for up to 2 ms longer, or, if the clock has stopped, until the wait gives up (see [The clock](#the-clock)). `STS_Bus_Scan` is one call too: it holds the mutex for one receive timeout per absent ID and attempt, 2.5 s or more for the whole range. If a motor may have to be stopped meanwhile, scan one ID per call.
+A write that has to wait for the gap holds the mutex for up to 2 ms longer, or, if the clock has stopped, until the wait gives up (see [The clock](#the-clock)). `STS_Bus_Scan` is one call too: it holds the mutex for one receive timeout per absent ID and attempt, 2.5 s or more for the whole range. If a motor may have to be stopped meanwhile, scan one ID per call. `STS_SaveSetting` and `STS_SetID` hold it for up to 0.7 s and about 1 s if the servo stops answering (with up to two read retries), so call them only while every motor on the bus is at rest, and let a watchdog allow for that time.
 
 The STM32 port additionally keeps its UART state in file-scope statics, so it supports exactly one bus instance. A port supporting several buses must move that state into a per-bus context reached through `port_handle`.
 

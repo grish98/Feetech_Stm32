@@ -248,16 +248,68 @@ sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out) {
     return STS_Read8(servo, STS_REG_MOVING_FLAG, status_out);
 }
 
-sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock) {
-    if (servo == NULL) {
-        return STS_ERR_NULL_PTR;
+/* --- ID --- */
+
+#define ID_FREE_PINGS 2U   /**< Pings at a new ID that have to stay without an answer */
+#define ID_FIND_TRIES 6U   /**< 3 at each of the two IDs */
+
+/* Anything but silence means that somebody is there. Asked twice, in case one answer gets lost. */
+static uint8_t id_is_free(const sts_servo_t *servo, uint8_t id) {
+    sts_servo_t probe = *servo;
+    probe.id = id;
+    for (uint32_t n = 0U; n < ID_FREE_PINGS; n++) {
+        if (STS_servo_ping(&probe) != STS_ERR_TIMEOUT) {
+            return 0U;
+        }
     }
-    uint8_t value = (lock != EEPROM_UNLOCK) ? EEPROM_LOCK : EEPROM_UNLOCK;
-    return STS_Write8(servo, STS_REG_LOCK, value);
+    return 1U;
 }
 
-/* The ID write alone; the handle is left as it is. */
-static sts_result_t write_id(sts_servo_t *servo, uint32_t new_id) {
+/* Points the handle at the ID that answers, asking each in turn. */
+static sts_result_t find_servo(sts_servo_t *servo, uint8_t first_id, uint8_t second_id) {
+    sts_servo_t probe = *servo;
+    sts_result_t res = STS_ERR_TIMEOUT;
+    for (uint32_t n = 0U; n < ID_FIND_TRIES; n++) {
+        uint8_t id = 0U;
+        probe.id = ((n % 2U) == 0U) ? first_id : second_id;
+        /* No ping: a late answer to the ID write, sent from the old ID, would pass for the answer to one. */
+        res = sts_read8_any_status(&probe, STS_REG_ID, &id);
+        if (res == STS_OK) {
+            servo->id = probe.id;
+            break;
+        }
+    }
+    return res;
+}
+
+/* The servo uses the new ID after this, but has not saved it. */
+static sts_result_t change_id(sts_servo_t *servo, uint8_t new_id) {
+    const uint8_t old_id = servo->id;
+    sts_result_t res = sts_check_torque_off(servo);   /* Shows as well that the servo is at its old ID */
+    if (res != STS_OK) {
+        return res;
+    }
+    if (id_is_free(servo, new_id) == 0U) {
+        return STS_ERR_ID_IN_USE;
+    }
+    res = sts_close_lock(servo);
+    if (res != STS_OK) {
+        return res;
+    }
+    res = sts_write_register(servo, STS_REG_ID, new_id, STS_DATA_LEN_8BIT, STS_DEFAULT_TIMEOUT_MS);
+    if (res == STS_ERR_CLOCK) {
+        return res;
+    }
+
+    /* The answer to the write may be lost, so the servo is asked where it is now. */
+    res = find_servo(servo, new_id, old_id);
+    if (res != STS_OK) {
+        return res;
+    }
+    return (servo->id == new_id) ? STS_OK : STS_ERR_VERIFY;
+}
+
+sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -266,16 +318,16 @@ static sts_result_t write_id(sts_servo_t *servo, uint32_t new_id) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    /* Caller must unlock EEPROM before this and lock it once the servo has saved the ID.
-     * Not bundled here to prevent accidental flash wear on misuse. */
-    return STS_Write8(servo, STS_REG_ID, (uint8_t)new_id);
-}
+    const uint8_t old_id = servo->id;
+    sts_result_t res = (new_id != old_id) ? change_id(servo, (uint8_t)new_id) : STS_OK;
+    if (res != STS_OK) {
+        return res;
+    }
 
-sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
-    sts_result_t res = write_id(servo, new_id);
-    /* The servo acknowledges from its old ID, then answers only at the new one. */
-    if (res == STS_OK) {
-        servo->id = (uint8_t)new_id;
+    res = sts_save(servo, STS_REG_ID, (uint16_t)new_id, STS_DATA_LEN_8BIT);
+    if (res != STS_OK && new_id != old_id) {
+        /* A servo that has lost power in between is back at its old ID. */
+        (void)find_servo(servo, (uint8_t)new_id, old_id);
     }
     return res;
 }
@@ -348,28 +400,4 @@ sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint32_t limit) {
         return STS_ERR_INVALID_PARAM;
     }
     return verify16_resend_once(servo, STS_REG_TORQUE_LIMIT, (uint16_t)limit);
-}
-
-sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id) {
-    if (servo == NULL) {
-        return STS_ERR_NULL_PTR;
-    }
-    if (new_id >= STS_ID_BROADCAST_SYNC || servo->id >= STS_ID_BROADCAST_SYNC) {
-        return STS_ERR_INVALID_PARAM;
-    }
-
-    /* Never re-sent: a repeat would go to the old ID after a change that happened. */
-    sts_result_t res = write_id(servo, new_id);
-    if (res == STS_ERR_NULL_PTR || res == STS_ERR_INVALID_PARAM || res == STS_ERR_CLOCK) {
-        return res;
-    }
-
-    sts_servo_t probe = *servo;
-    probe.id = (uint8_t)new_id;
-    res = STS_servo_ping(&probe);
-    if (res != STS_OK && res != STS_ERR_HARDWARE) {
-        return STS_ERR_VERIFY;
-    }
-    servo->id = (uint8_t)new_id;
-    return STS_OK;
 }

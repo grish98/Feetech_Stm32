@@ -12,14 +12,18 @@
  * All commands require an initialised sts_servo_t handle. See sts_servo.h
  * for bus and servo initialisation.
  *
- * The engine never retries a write: the unverified Set functions and STS_SetID
- * send it once. If the command was sent and the call fails, the outcome is
- * unknown; argument errors send nothing. Read back where it matters. The verified
- * functions at the end of this header do the confirming: they read the register
- * back (STS_SetIDVerified pings the new ID instead), and the verified group
- * re-sends an absolute register once when the read-back differs or fails.
- * Get functions are retried up to bus->max_read_retries times, and so is the
- * mode read with which torque on and the position and step moves begin.
+ * The engine never retries a write: the unverified Set functions send it once. If
+ * the command was sent and the call fails, the outcome is unknown; argument errors
+ * send nothing. Read back where it matters. The verified functions at the end of
+ * this header do the confirming: they read the register back and re-send it once
+ * when the read-back differs or fails. STS_SetID checks its own result.
+ * Get functions are retried up to bus->max_read_retries times, and so are the
+ * reads with which other calls begin: the mode before torque on and before the
+ * position and step moves, and the servo's lock before a change of mode.
+ *
+ * What a call sets lasts until the servo loses power. To save a setting (registers
+ * 0x07 to 0x27, the mode for example), use STS_SaveSetting in sts_servo.h. The
+ * exception is STS_SetID, which saves the new ID.
  *
  * A write waits up to 2 ms if it follows a goal, step, speed, acceleration or PWM
  * write to the same servo: goal, speed and acceleration writes were seen to be
@@ -54,9 +58,6 @@
  * speed without bit 15, its direction). They differ, so that each is rejected in the other's place. */
 #define STS_SPEED_NO_LIMIT    0x10000U /**< No speed limit in position and step mode; stops the wheel in speed mode */
 #define STS_ACCEL_NO_RAMP     0x20000U /**< No ramp in position and step mode; in speed mode the servo still ramps */
-
-#define EEPROM_UNLOCK         0U     /**< EEPROM write protection disabled */
-#define EEPROM_LOCK           1U     /**< EEPROM write protection enabled */
 
 /** @} */
 
@@ -97,6 +98,10 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable);
  *             value is rejected.
  * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
  *       argument errors send nothing. Read-back advice: see the file header.
+ * @note The servo uses the mode until the next power-up and then starts in the one saved in it, which
+ *       STS_SaveSetting(servo, STS_REG_OPERATION_MODE, mode) changes. The servo's lock is read before the mode is
+ *       written, and closed if it is open, so the mode is never saved by this call. If that fails, its error is
+ *       returned and the mode is not written.
  * @note The driver keeps no record of the mode. STS_SetTargetPosition and STS_SetTargetStep read it from the
  *       servo before they move it. STS_SetTargetSpeed and STS_SetTargetPWM do not: call the one that fits the mode.
  * @note A change to another mode makes the servo clear goal speed and acceleration. STS_SetTargetPosition and
@@ -269,33 +274,26 @@ sts_result_t STS_GetPresentTemperature(sts_servo_t *servo, uint8_t *temp_out);
 sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out);
 
 /**
- * @brief Toggles the EEPROM write protection.
- * @note Unlock (0) before changing a setting that has to survive a power-up (registers below 0x28), with the
- *       motor at rest. After the write wait 50 ms, read the value back, then lock again (1).
- * @note Writes register 0x33. On the tested servo 0x37 is the lock, and what a write to 0x33 does was not tried:
- *       see docs/design-decisions.md.
+ * @brief Gives the servo a new ID, saves it, and points the handle at it.
  * @param servo Pointer to an initialized servo handle.
- * @param lock EEPROM_UNLOCK (zero) to unprotect; any other 32-bit value protects, as EEPROM_LOCK does.
- * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
- *       argument errors send nothing. Read-back advice: see the file header.
- * @return sts_result_t STS_OK on success, or specific error code.
- */
-sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock);
-
-/**
- * @brief Assigns a new permanent ID to the servo.
- * @note EEPROM must be unlocked prior to calling. Changes take effect immediately.
- * @warning The ID is stored in the servo's EEPROM, which wears out: never call this in a loop.
- * @param servo Pointer to an initialized servo handle.
- * @param new_id The new ID (0 to 253), compared as 32 bits.
- * @note One attempt, never retried. If the command was sent and the call fails, the outcome is unknown;
- *       argument errors send nothing. Read-back advice: see the file header.
- * @note servo->id becomes new_id only on STS_OK. The servo acknowledges from its old ID, then answers only
- *       at the new one. After any other result servo->id is unchanged, even if the change happened: then
- *       no call with this handle reaches the servo, not even torque off. To find out, wait 50 ms, then use
- *       STS_SetIDVerified or ping both IDs: sooner, a ping of the old ID can get the late answer to the write.
- * @return sts_result_t STS_OK on success; STS_ERR_INVALID_PARAM, with nothing sent, for new_id 254 or above
- *         or a broadcast handle (a broadcast ID write would renumber every servo on the bus).
+ * @param new_id The new ID (0 to 253), compared as 32 bits. With the ID that the handle already has, the call only
+ *               saves it.
+ * @note Connect only one servo with the old ID: all of them would take the new one.
+ * @note Torque has to be off. Bring the other motors on the bus to rest too: the call takes up to 135 ms, and about a
+ *       second if the servo stops answering (with up to two read retries), and no stop can be sent meanwhile. Leave
+ *       the servo's supply on until it returns.
+ * @note The servo has to answer at its old ID, and nothing may answer at the new one. After the change the driver looks
+ *       for the servo at both IDs and points the handle at the one that answers, also if it returns an error. So
+ *       after an error simply call again: a servo that uses the new ID already is then only saved.
+ * @note If neither ID answers, or if the microcontroller restarts during the call, the handle may have the wrong one of
+ *       the two. Make sure that the servo has its supply, and wait 0.5 s: a servo that is starting or saving does not
+ *       answer yet. Then ping both IDs, point the handle at the one that answers, and call again: the new ID may be in
+ *       use without being saved. If both answer, these are two servos: point the handle at the old ID, and the call
+ *       returns STS_ERR_ID_IN_USE. With the new ID it would return STS_OK for the other servo.
+ * @return STS_OK if the servo answers at the new ID, has saved it, and its lock is closed again. STS_ERR_ID_IN_USE if
+ *         something answers at the new ID already, STS_ERR_TORQUE_ON, STS_ERR_HARDWARE if the servo flags a fault, and
+ *         STS_ERR_VERIFY if the servo is still at its old ID or the save is not confirmed. STS_ERR_INVALID_PARAM, with
+ *         nothing sent, for new_id 254 or above or a broadcast handle. Otherwise the first error.
  */
 sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
 
@@ -308,10 +306,6 @@ sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id);
  * read-back's code, an argument error (nothing sent, no re-send) or STS_ERR_CLOCK (register not written, no
  * re-send). A lost acknowledgement still counts in
  * hard_failures when the read-back confirms the write.
- * The read-back follows the write at once. With the EEPROM unlocked a servo can stay silent while it saves the
- * value, about 39 ms for one setting measured. The result can then be an error although the value was taken:
- * wait 50 ms, then read it back. For an ID, ping the new one and, if it answers, set servo->id to it. Lock the
- * EEPROM after that. See docs/design-decisions.md.
  * @{
  */
 
@@ -327,16 +321,5 @@ sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, uint32_t mode);
 
 /** @brief STS_SetTorqueLimit, confirmed by reading 0x30 back; re-sent once if needed. */
 sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint32_t limit);
-
-/**
- * @brief STS_SetID, confirmed by a ping at new_id; never re-sent.
- * @note  EEPROM unlock and lock stay with the caller, as for STS_SetID. A ping returning STS_OK or
- *        STS_ERR_HARDWARE confirms the change and servo->id becomes new_id. new_id must be free on the bus:
- *        another servo already at new_id would answer the ping and confirm a change that did not happen.
- * @return STS_OK confirmed; STS_ERR_VERIFY not confirmed (servo->id unchanged); STS_ERR_INVALID_PARAM for
- *         new_id 254 or above or a broadcast handle, STS_ERR_NULL_PTR for NULL, STS_ERR_CLOCK for a stopped
- *         clock, with nothing sent.
- */
-sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id);
 
 /** @} */

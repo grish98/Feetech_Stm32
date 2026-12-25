@@ -34,6 +34,10 @@
  * - Register Primitives: STS_Write8, STS_Write16, STS_Read8, STS_Read16
  *   provide typed register access built on the command engine.
  *
+ * - Settings: a write to a register below 0x28 is preceded by a check that the
+ *   servo's lock is closed, so it is never saved. STS_SaveSetting is the only
+ *   way to save one.
+ *
  * @attention
  * Copyright (c) 2026 Grisham Balloo. All rights reserved.
  ******************************************************************************
@@ -414,53 +418,79 @@ sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
  * REGISTER ACCESS PRIMITIVES
  * ========================================================================== */
 
-/* A broadcast write that reaches the ID register would renumber every servo on the bus. */
-static uint8_t is_broadcast_id_write(const sts_servo_t *servo, uint8_t reg_addr, uint32_t len) {
-    return (servo != NULL && servo->id >= STS_ID_BROADCAST_SYNC && reg_addr <= STS_REG_ID &&
-            (uint32_t)reg_addr + len > (uint32_t)STS_REG_ID) ? 1U : 0U;
+sts_result_t sts_write_register(sts_servo_t *servo, uint8_t reg_addr, uint16_t value, uint8_t len, uint32_t timeout_ms) {
+    const uint8_t params[STS_WRITE16_PARAM_LEN] = {reg_addr, (uint8_t)(value & 0xFFU), (uint8_t)(value >> 8U)};
+
+    sts_cmd_t cmd = {
+        .instruction      = STS_INST_WRITE,
+        .tx_params        = params,
+        .tx_param_len     = (uint16_t)(STS_REG_ADDR_LEN + len),
+        .expected_rx_len  = STS_ACK_BASE_LEN,
+        .rx_params_out    = NULL,
+        .rx_params_size   = 0U,
+        .rx_param_len_out = NULL,
+        .timeout_ms      = timeout_ms
+    };
+
+    return sts_execute_command(servo, &cmd);
+}
+
+/* Writes the lock and reads it back. A fault flag does not hide its state. */
+static sts_result_t sts_write_lock(sts_servo_t *servo, uint8_t state) {
+    sts_result_t res = sts_write_register(servo, STS_REG_SETTINGS_LOCK, state, STS_DATA_LEN_8BIT, STS_DEFAULT_TIMEOUT_MS);
+    if (res == STS_ERR_CLOCK) {
+        return res;
+    }
+    uint8_t lock = 0xFFU;   /* no valid state */
+    res = sts_read8_any_status(servo, STS_REG_SETTINGS_LOCK, &lock);
+    if (res != STS_OK) {
+        return res;
+    }
+    return (lock == state) ? STS_OK : STS_ERR_VERIFY;
+}
+
+sts_result_t sts_close_lock(sts_servo_t *servo) {
+    if (servo->id >= STS_ID_BROADCAST_SYNC) {   /* Nobody answers, so it is always closed */
+        return sts_write_register(servo, STS_REG_SETTINGS_LOCK, STS_LOCK_CLOSED, STS_DATA_LEN_8BIT, STS_DEFAULT_TIMEOUT_MS);
+    }
+    uint8_t lock = STS_LOCK_OPEN;
+    sts_result_t res = sts_read8_any_status(servo, STS_REG_SETTINGS_LOCK, &lock);
+    if (res != STS_OK || lock == STS_LOCK_CLOSED) {
+        return res;
+    }
+    return sts_write_lock(servo, STS_LOCK_CLOSED);
+}
+
+static uint8_t sts_reaches(uint8_t reg_addr, uint8_t len, uint8_t target) {
+    return (reg_addr <= target && (uint32_t)reg_addr + len > target) ? 1U : 0U;
+}
+
+/* Before a write of the caller's. The ID and the lock have their own functions, and a setting needs the lock closed: with
+ * the lock open the servo would save it, which takes longer than the reply may and wears its memory. */
+static sts_result_t sts_check_write(sts_servo_t *servo, uint8_t reg_addr, uint8_t len) {
+    if (servo == NULL) {
+        return STS_ERR_NULL_PTR;
+    }
+    if (sts_reaches(reg_addr, len, STS_REG_ID) != 0U || sts_reaches(reg_addr, len, STS_REG_SETTINGS_LOCK) != 0U) {
+        return STS_ERR_INVALID_PARAM;
+    }
+    return (reg_addr <= STS_REG_SETTINGS_LAST) ? sts_close_lock(servo) : STS_OK;
 }
 
 sts_result_t STS_Write8(sts_servo_t *servo, uint8_t reg_addr, uint8_t value) {
-    if (is_broadcast_id_write(servo, reg_addr, STS_DATA_LEN_8BIT) != 0U) {
-        return STS_ERR_INVALID_PARAM;
+    sts_result_t res = sts_check_write(servo, reg_addr, STS_DATA_LEN_8BIT);
+    if (res != STS_OK) {
+        return res;
     }
-    uint8_t params[STS_WRITE8_PARAM_LEN] = {reg_addr, value};
-
-    sts_cmd_t cmd = {
-        .instruction      = STS_INST_WRITE,
-        .tx_params        = params,
-        .tx_param_len     = STS_WRITE8_PARAM_LEN,
-        .expected_rx_len  = STS_ACK_BASE_LEN, 
-        .rx_params_out    = NULL,
-        .rx_params_size   = 0U,
-        .rx_param_len_out = NULL,
-        .timeout_ms      = STS_DEFAULT_TIMEOUT_MS
-    };
-
-    return sts_execute_command(servo, &cmd);
+    return sts_write_register(servo, reg_addr, value, STS_DATA_LEN_8BIT, STS_DEFAULT_TIMEOUT_MS);
 }
 
 sts_result_t STS_Write16(sts_servo_t *servo, uint8_t reg_addr, uint16_t value) {
-    if (is_broadcast_id_write(servo, reg_addr, STS_DATA_LEN_16BIT) != 0U) {
-        return STS_ERR_INVALID_PARAM;
+    sts_result_t res = sts_check_write(servo, reg_addr, STS_DATA_LEN_16BIT);
+    if (res != STS_OK) {
+        return res;
     }
-    uint8_t params[STS_WRITE16_PARAM_LEN];
-    params[0] = reg_addr;
-    params[1] = (uint8_t)(value & 0xFFU);         
-    params[2] = (uint8_t)((value >> 8U) & 0xFFU); 
-
-    sts_cmd_t cmd = {
-        .instruction      = STS_INST_WRITE,
-        .tx_params        = params,
-        .tx_param_len     = STS_WRITE16_PARAM_LEN,
-        .expected_rx_len  = STS_ACK_BASE_LEN, 
-        .rx_params_out    = NULL,
-        .rx_params_size   = 0U,
-        .rx_param_len_out = NULL,
-        .timeout_ms      = STS_DEFAULT_TIMEOUT_MS
-    };
-
-    return sts_execute_command(servo, &cmd);
+    return sts_write_register(servo, reg_addr, value, STS_DATA_LEN_16BIT, STS_DEFAULT_TIMEOUT_MS);
 }
 
 sts_result_t STS_Read8(sts_servo_t *servo, uint8_t reg_addr, uint8_t *value_out) {
@@ -607,9 +637,14 @@ sts_result_t STS_Write8Verified(sts_servo_t *servo, uint8_t reg_addr, uint8_t va
         return STS_ERR_INVALID_PARAM;
     }
 
+    sts_result_t res = sts_check_write(servo, reg_addr, STS_DATA_LEN_8BIT);
+    if (res != STS_OK) {
+        return res;
+    }
+
     /* A failed write is not final: a lost acknowledgement may hide a write that took effect. A write that was
      * never sent is. */
-    sts_result_t res = STS_Write8(servo, reg_addr, value);
+    res = sts_write_register(servo, reg_addr, value, STS_DATA_LEN_8BIT, STS_DEFAULT_TIMEOUT_MS);
     if (res == STS_ERR_CLOCK) {
         return res;
     }
@@ -627,7 +662,12 @@ sts_result_t STS_Write16Verified(sts_servo_t *servo, uint8_t reg_addr, uint16_t 
         return STS_ERR_INVALID_PARAM;
     }
 
-    sts_result_t res = STS_Write16(servo, reg_addr, value);
+    sts_result_t res = sts_check_write(servo, reg_addr, STS_DATA_LEN_16BIT);
+    if (res != STS_OK) {
+        return res;
+    }
+
+    res = sts_write_register(servo, reg_addr, value, STS_DATA_LEN_16BIT, STS_DEFAULT_TIMEOUT_MS);
     if (res == STS_ERR_CLOCK) {
         return res;
     }
@@ -635,4 +675,105 @@ sts_result_t STS_Write16Verified(sts_servo_t *servo, uint8_t reg_addr, uint16_t 
     uint16_t read_back = 0U;
     res = STS_Read16(servo, reg_addr, &read_back);
     return sts_compare_read_back(servo, res, STS_DATA_LEN_16BIT, read_back, value);
+}
+
+/* ==========================================================================
+ * SAVING A SETTING
+ * ========================================================================== */
+
+#define STS_LOCK_CLOSE_TRIES 3U   /**< After a save, so that the lock is not left open */
+
+sts_result_t sts_check_torque_off(sts_servo_t *servo) {
+    uint8_t torque = STS_TORQUE_ENABLE;
+    sts_result_t res = STS_Read8(servo, STS_REG_TORQUE_ENABLE, &torque);
+    if (res != STS_OK) {
+        return res;
+    }
+    return (torque == STS_TORQUE_DISABLE) ? STS_OK : STS_ERR_TORQUE_ON;
+}
+
+/* A servo that is still saving answers late, and that answer would pass for the answer to the next command. A clock that
+ * stands still ends the wait. */
+static void sts_wait_until_saved(const sts_bus_t *bus, uint32_t start_ms) {
+    uint32_t elapsed = 0U;
+    uint32_t polls   = 0U;   /* since the clock last advanced */
+    while (elapsed <= STS_SAVE_TIMEOUT_MS && polls < STS_CLOCK_MAX_POLLS) {
+        uint32_t now = bus->get_tick_ms() - start_ms;
+        polls   = (now == elapsed) ? polls + 1U : 0U;
+        elapsed = now;
+    }
+}
+
+/* The write that the servo saves, with the lock open. */
+static sts_result_t sts_write_and_save(sts_servo_t *servo, uint8_t reg_addr, uint16_t value, uint8_t len) {
+    uint32_t start_ms = servo->bus->get_tick_ms();
+    sts_result_t res = sts_write_register(servo, reg_addr, value, len, STS_SAVE_TIMEOUT_MS);
+    if (res != STS_OK) {
+        if (res != STS_ERR_HARDWARE) {   /* A flagged answer has come, so the servo is done */
+            sts_wait_until_saved(servo->bus, start_ms);
+        }
+        return res;
+    }
+
+    uint16_t read_back = 0U;
+    if (len == STS_DATA_LEN_8BIT) {
+        uint8_t low = 0U;
+        res = STS_Read8(servo, reg_addr, &low);
+        read_back = low;
+    } else {
+        res = STS_Read16(servo, reg_addr, &read_back);
+    }
+    return (res == STS_OK && read_back != value) ? STS_ERR_VERIFY : res;
+}
+
+sts_result_t sts_save(sts_servo_t *servo, uint8_t reg_addr, uint16_t value, uint8_t len) {
+    sts_result_t res = sts_check_torque_off(servo);
+    if (res != STS_OK) {
+        return res;
+    }
+    if (servo->bus->get_tick_ms == NULL) {
+        return STS_ERR_CLOCK;
+    }
+
+    res = sts_write_lock(servo, STS_LOCK_OPEN);
+    if (res == STS_OK) {
+        res = sts_write_and_save(servo, reg_addr, value, len);
+    }
+
+    /* Also after an error: the servo may have opened the lock all the same. */
+    sts_result_t closed = STS_ERR_VERIFY;
+    for (uint32_t n = 0U; n < STS_LOCK_CLOSE_TRIES && closed != STS_OK; n++) {
+        closed = sts_write_lock(servo, STS_LOCK_CLOSED);
+    }
+    return (res != STS_OK) ? res : closed;
+}
+
+/* Bytes of the setting at reg_addr, or 0 if STS_SaveSetting does not save it. */
+static uint8_t sts_setting_len(uint8_t reg_addr) {
+    static const uint8_t two_bytes[] = {STS_REG_MIN_ANGLE_LIMIT, STS_REG_MAX_ANGLE_LIMIT, STS_REG_MAX_TORQUE_LIMIT,
+                                        STS_REG_PROTECT_CURRENT, STS_REG_OFF_OFFSET};
+    /* The ID has STS_SetID. With another baud rate the servo would no longer hear this bus. */
+    if (reg_addr <= STS_REG_BAUDRATE || reg_addr > STS_REG_SETTINGS_LAST) {
+        return 0U;
+    }
+    for (uint32_t i = 0U; i < sizeof(two_bytes); i++) {
+        if (reg_addr == two_bytes[i]) {
+            return STS_DATA_LEN_16BIT;
+        }
+        if (reg_addr == two_bytes[i] + 1U) {
+            return 0U;
+        }
+    }
+    return STS_DATA_LEN_8BIT;
+}
+
+sts_result_t STS_SaveSetting(sts_servo_t *servo, uint8_t reg_addr, uint32_t value) {
+    if (servo == NULL) {
+        return STS_ERR_NULL_PTR;
+    }
+    uint8_t len = sts_setting_len(reg_addr);
+    if (len == 0U || value > ((len == STS_DATA_LEN_8BIT) ? 0xFFU : 0xFFFFU)) {
+        return STS_ERR_INVALID_PARAM;
+    }
+    return sts_save(servo, reg_addr, (uint16_t)value, len);
 }

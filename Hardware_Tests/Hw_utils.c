@@ -81,6 +81,16 @@ static void teardown_note(sts_result_t *first_err, sts_result_t res, const char 
 sts_result_t STS_Setup(sts_servo_t *servo) {
     SEGGER_RTT_WriteString(0, "--- Homing Servo (Setup) ---\n");
 
+    /* A board that restarts between the mode changes of test 45 leaves speed mode behind. */
+    uint8_t mode = 0xFFU;
+    sts_result_t res = STS_Read8(servo, STS_REG_OPERATION_MODE, &mode);
+    if (res == STS_OK && mode != (uint8_t)STS_MODE_POSITION) {
+        SEGGER_RTT_printf(0, "Servo was in mode %d, selecting position mode\n", (int)mode);
+        res = STS_SetOperatingModeVerified(servo, STS_MODE_POSITION);
+        HAL_Delay(POLL_INTERVAL_MS);
+    }
+    if (res != STS_OK) { return res; }
+
     uint16_t current_pos;
     if (STS_GetPresentPosition(servo, &current_pos) == STS_OK) {
         if (abs(current_pos - TEARDOWN_TARGET_POS) <= HOMING_TOLERANCE) {
@@ -89,7 +99,7 @@ sts_result_t STS_Setup(sts_servo_t *servo) {
         }
     }
 
-    sts_result_t res = STS_SetTargetPosition(servo, TEARDOWN_TARGET_POS, STS_SPEED_NO_LIMIT, STS_ACCEL_NO_RAMP);
+    res = STS_SetTargetPosition(servo, TEARDOWN_TARGET_POS, STS_SPEED_NO_LIMIT, STS_ACCEL_NO_RAMP);
     if (res != STS_OK) { return res; }
 
     uint32_t start_time     = HAL_GetTick();
