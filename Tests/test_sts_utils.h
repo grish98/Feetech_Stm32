@@ -159,6 +159,7 @@ typedef struct {
     uint16_t queue_len;
     uint32_t tx_count;
     uint32_t rx_count;
+    uint32_t last_timeout_ms;     /**< Timeout passed to the last receive call */
     uint32_t flush_count;
     uint8_t  tx_log[MOCK_SCRIPT_TX_MAX][MOCK_SCRIPT_PACKET_MAX];
     uint16_t tx_log_len[MOCK_SCRIPT_TX_MAX];

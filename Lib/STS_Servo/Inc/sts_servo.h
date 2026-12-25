@@ -31,12 +31,14 @@
 #define STS_MAX_TX_BUFFER       128U
 #define STS_MAX_RX_BUFFER       128U
 #define STS_DEFAULT_TIMEOUT_MS  10U
+#define STS_SAVE_TIMEOUT_MS     500U  /**< Reply timeout of the one write that a servo saves; its memory may take 400 ms */
 #define STS_MAX_READ_RETRIES    254U  /**< Largest accepted max_read_retries; larger values are rejected */
 #define STS_WRITE_GAP_MS        2U    /**< Clock ticks between a motion write (0x29 to 0x2F) and the next write to that servo */
 #define STS_ID_MAP_BYTES        32U   /**< One bit for every ID, 0 to 255 */
 
 /** Clock reads before the wait for the gap gives up with STS_ERR_CLOCK. The clock must advance by
- *  STS_WRITE_GAP_MS within this many reads; a build for a very fast processor can set a larger value. */
+ *  STS_WRITE_GAP_MS within this many reads; a build for a very fast processor can set a larger value. The wait after
+ *  a failed save ends too if the clock stands still for this many reads. */
 #ifndef STS_CLOCK_MAX_POLLS
 #define STS_CLOCK_MAX_POLLS     100000U
 #endif
@@ -69,7 +71,8 @@ typedef sts_result_t (*sts_hal_flush_rx_t)(sts_bus_t *bus);
 
 /**
  * @brief Millisecond clock: free-running in steps of 1 ms, never set back, wraps from 0xFFFFFFFF to 0. The driver
- *        uses it to keep a gap after motion writes, so it must run whenever a servo command is sent.
+ *        uses it to keep a gap after motion writes and to wait after a failed save, so it must run whenever a servo
+ *        command is sent.
  */
 typedef uint32_t (*sts_hal_get_tick_t)(void);
 
@@ -90,7 +93,7 @@ struct sts_bus_s {
     uint32_t total_transactions; /**< Every read, ping or write that reached the bus; one per call, retries included */
     uint32_t total_retries;      /**< Read and ping attempts after the first (each retry = +1) */
     uint32_t retry_saves;        /**< Reads and pings that failed, then succeeded on a retry */
-    uint32_t hard_failures;      /**< Transactions whose final attempt failed (neither OK nor HARDWARE) */
+    uint32_t hard_failures;      /**< Transactions whose final attempt failed (neither OK nor HARDWARE). Pings at free IDs count too: in STS_Bus_Scan, and two in STS_SetID */
 
     /* Driver state for the gap after a motion write; see STS_Write8. */
     uint32_t motion_write_ms;                    /**< When the last motion write on the bus returned */
@@ -204,18 +207,21 @@ sts_result_t STS_Bus_Scan(sts_bus_t *bus, uint32_t first_id, uint32_t last_id,
  * @note  The servo can drop a goal, speed or acceleration write that another write follows within about 1 ms,
  *        although it acknowledges it. A write to a servo therefore waits until STS_WRITE_GAP_MS clock ticks after
  *        that servo's last write to 0x29 to 0x2F. See docs/design-decisions.md.
- * @return STS_ERR_INVALID_PARAM, with nothing sent, for a write to the ID register (0x05) from a broadcast
- *         handle: it would renumber every servo on the bus. STS_ERR_CLOCK, with nothing sent, if the write had
- *         to wait and the millisecond clock did not advance; only a write of 0 to torque enable (0x28) is then
- *         sent anyway.
+ * @note  A setting (below 0x28) is used at once and lasts until the next power-up; STS_SaveSetting saves one. With
+ *        its lock (0x37) open the servo would save every one, so the driver reads the lock first and closes it if
+ *        needed. If that fails, the setting is not sent and the error is returned. A broadcast gets no answer: there
+ *        the driver closes the lock every time.
+ * @return STS_ERR_INVALID_PARAM, with nothing sent, for a write to the ID (0x05, see STS_SetID) or to the lock.
+ *         STS_ERR_CLOCK, with the write not sent, if it had to wait and the millisecond clock did not advance; only a
+ *         write of 0 to torque enable (0x28) is then sent anyway.
  */
 sts_result_t STS_Write8(sts_servo_t *servo, uint8_t reg_addr, uint8_t value);
 
 /**
  * @brief Writes a word (16-bit) to a specific servo register (Little-Endian).
  * @note  One attempt, never retried; see STS_Write8.
- * @return STS_ERR_INVALID_PARAM, with nothing sent, for a broadcast write that covers the ID register
- *         (reg_addr 0x04 or 0x05). STS_ERR_CLOCK as for STS_Write8.
+ * @return STS_ERR_INVALID_PARAM, with nothing sent, for a write that covers the ID or the lock (reg_addr 0x04,
+ *         0x05, 0x36 or 0x37). STS_ERR_CLOCK as for STS_Write8.
  */
 sts_result_t STS_Write16(sts_servo_t *servo, uint8_t reg_addr, uint16_t value);
 
@@ -234,10 +240,12 @@ sts_result_t STS_Read16(sts_servo_t *servo, uint8_t reg_addr, uint16_t *value_ou
 /**
  * @brief Writes a byte, then reads the register back to confirm it. Never re-sends.
  * @note  The read-back runs even if the write failed, since a failed write may still have been applied. After
- *        STS_ERR_CLOCK there is no read-back: nothing was sent.
+ *        STS_ERR_CLOCK there is no read-back: the write was not sent. The same goes for a setting if the servo's lock
+ *        cannot be closed; the error is then returned (see STS_Write8).
  * @return STS_OK if the read-back equals value; STS_ERR_HARDWARE if it equals value but the servo flags a
  *         fault in its status byte; STS_ERR_VERIFY if it differs; the read's code if the read-back failed.
- *         STS_ERR_NULL_PTR, STS_ERR_INVALID_PARAM (broadcast handle) or STS_ERR_CLOCK with nothing sent.
+ *         STS_ERR_NULL_PTR or STS_ERR_INVALID_PARAM (broadcast handle, the ID or the lock) with nothing sent, and
+ *         STS_ERR_CLOCK with the write not sent.
  */
 sts_result_t STS_Write8Verified(sts_servo_t *servo, uint8_t reg_addr, uint8_t value);
 
@@ -245,6 +253,34 @@ sts_result_t STS_Write8Verified(sts_servo_t *servo, uint8_t reg_addr, uint8_t va
  * @brief Writes a word, then reads the register back to confirm it. Never re-sends; see STS_Write8Verified.
  */
 sts_result_t STS_Write16Verified(sts_servo_t *servo, uint8_t reg_addr, uint16_t value);
+
+/**
+ * @brief Saves one setting in the servo, which also uses the value at once (the maximum torque, 0x10, only from the
+ *        next power-up on).
+ * @warning The servo's memory wears out: never call this in a loop. To use a value until the next power-up, write it
+ *          with STS_Write8 or STS_Write16 (the mode with STS_SetOperatingMode).
+ * @param servo    Pointer to an initialised servo handle; a broadcast handle is refused.
+ * @param reg_addr First register of the setting, 0x07 to 0x27. The driver knows which settings have two bytes. The ID
+ *                 is saved by STS_SetID. The baud rate (0x06) is refused: with another one the servo would no longer
+ *                 hear this bus.
+ * @param value    Compared as 32 bits with what the setting can hold, 255 or 65535, but not with the range that
+ *                 makes sense for it.
+ * @note  Only the setting written is saved; others that are in use without being saved stay so. A value that is
+ *        saved already is not saved again.
+ * @note  Torque has to be off. Bring the other motors on the bus to rest too: the call takes up to 45 ms, and up to
+ *        about 0.7 s if the servo stops answering (with up to two read retries), and no stop can be sent meanwhile.
+ *        Leave the servo's supply on until it returns.
+ * @note  The write is sent once. After an error the value may be in use, and saved or not: call again. The driver
+ *        always closes the servo's lock again; if it cannot confirm that, the call returns an error even though the
+ *        setting is saved.
+ * @note  A wrong limit that makes the servo flag a fault: write the right one with STS_Write8, which may return
+ *        STS_ERR_HARDWARE, wait a few ms until the fault is gone, then save it.
+ * @return STS_OK if the servo acknowledged the save, the value reads back and the lock is closed again.
+ *         STS_ERR_TORQUE_ON with nothing written. STS_ERR_HARDWARE if the servo flags a fault: with nothing written if
+ *         it did so before the call, but the value may be saved if the fault came up during the call.
+ *         STS_ERR_NULL_PTR or STS_ERR_INVALID_PARAM with nothing sent, otherwise the first error.
+ */
+sts_result_t STS_SaveSetting(sts_servo_t *servo, uint8_t reg_addr, uint32_t value);
 
 
 /** @cond INTERNAL */

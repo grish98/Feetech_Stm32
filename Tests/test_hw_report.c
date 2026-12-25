@@ -23,15 +23,15 @@
 #include <stdint.h>
 #include <string.h>
 
-#define TESTS_PER_RUN     35U     /* the suite's numbered tests */
+#define TESTS_PER_RUN     36U     /* the suite's numbered tests */
 #define SHORT_RUN_TESTS   6U      /* ping and sensor tests only: a run that stopped before setup */
 #define GUARD_WORDS       4U
 #define GUARD_PATTERN     0xA5A5U
 #define NO_FAIL_ID        0U
 #define SETUP_FAIL_ID     36U
 #define TEARDOWN_FAIL_ID  37U
-#define HIGHEST_FAIL_ID   44U     /* the highest ID with a histogram entry */
-#define UNKNOWN_FAIL_ID   45U     /* one past it */
+#define HIGHEST_FAIL_ID   45U     /* the highest ID with a histogram entry */
+#define UNKNOWN_FAIL_ID   46U     /* one past it */
 
 static sts_test_report_t  report;
 static hw_stress_totals_t expected_totals;

@@ -28,8 +28,8 @@
  * 7. Telemetry & Feedback: Validation of load, voltage, temperature, and
  * moving status polling, including timeout state preservation.
  *
- * 8. Configuration & EEPROM: Strict verification of EEPROM lock states,
- * ternary boundary sanitisation, and valid ID assignments.
+ * 8. Settings & ID: No write saves a setting unless it is asked to, and saving
+ * one or changing the ID survives a fault at any packet.
  *
  * @see Lib/STS_Servo/Inc/sts_servo.h for the target API documentation.
  *
@@ -116,6 +116,14 @@
 /* --- Step Mode --- */
 #define TARGET_VALID_STEP_CCW       25000
 
+/* --- Speed limit and ramp of the test moves --- */
+#define MOVE_LIMIT                  0x04D2U   /* 1234 steps/s */
+#define MOVE_RAMP                   25U
+
+/* --- Expected move: FF FF id 0A 03 29 ramp goal(2) 00 00 limit(2) cs --- */
+#define EXPECTED_MOVE_LEN_BYTE      0x0AU     /* Instruction + 8 params + checksum */
+#define EXPECTED_MOVE_PACKET_LEN    14U
+
 /* --- Expected WRITE16 Packet: FF FF id 05 03 addr lo hi cs --- */
 #define EXPECTED_HEADER_BYTE        0xFFU
 #define EXPECTED_WRITE16_LEN_BYTE   0x05U     /* Instruction + 3 params + checksum */
@@ -123,6 +131,7 @@
 #define EXPECTED_WRITE16_PACKET_LEN 9U
 #define EXPECTED_REG_GOAL_POSITION  0x2AU
 #define EXPECTED_REG_GOAL_PWM       0x2CU
+#define EXPECTED_REPLY_TIMEOUT_MS   10U
 #define EXPECTED_REG_GOAL_SPEED     0x2EU
 #define EXPECTED_REG_TORQUE_LIMIT   0x30U
 
@@ -133,7 +142,9 @@
 #define EXPECTED_REG_ID             0x05U
 #define EXPECTED_REG_TORQUE_ENABLE  0x28U
 #define EXPECTED_REG_ACCELERATION   0x29U
-#define EXPECTED_REG_LOCK           0x33U
+#define EXPECTED_REG_LOCK           0x37U
+#define EXPECTED_LOCK_OPEN          0x00U
+#define EXPECTED_LOCK_CLOSED        0x01U
 
 /* --- Expected PING Packet: FF FF id 02 01 cs --- */
 #define EXPECTED_PING_LEN_BYTE      0x02U
@@ -162,9 +173,8 @@
 #define TEST_SENTINEL_GARBAGE_U8    99U    /* Used to verify variable was NOT overwritten */
 #define TEST_ZERO_RX_LEN            0U     /* Simulates disconnected line */
 
-/* EEPROM & ID Test Values */
+/* ID Test Values */
 #define TEST_MOCK_NEW_ID            11U
-#define TEST_MOCK_GARBAGE_LOCK      255U   
 
 /* ==========================================================================
  * PACKET CORRUPTION & ERROR INJECTION CONSTANTS
@@ -1056,9 +1066,16 @@ void test_STS_Ping_Recovery_Offline_To_Online(void) {
  * TESTS: STS Puplic API 
  * ========================================================================== */
 
+/* Replies to the read of the mode, or of the lock, and the write that follows it. */
+static void queue_mode_and_write_replies(uint8_t value, uint8_t write_status) {
+    uint8_t *rx = dummy_uart_port.rx_buffer;
+    simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, &value, PAYLOAD_LEN_1_BYTE, rx);
+    simulate_servo_response(TEST_VALID_ID, write_status, NULL, PAYLOAD_LEN_NONE, &rx[EXPECTED_READ8_ACK_LEN]);
+    dummy_uart_port.rx_len = EXPECTED_READ8_ACK_LEN + EXPECTED_WRITE_ACK_LEN;
+}
+
  void test_STS_SetTorqueEnable_Success(void) {
-    simulate_servo_response(TEST_VALID_ID, HW_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN; 
+    queue_mode_and_write_replies(STS_MODE_POSITION, HW_STATUS_OK);
 
     sts_result_t res = STS_SetTorqueEnable(&test_servo, 1U); 
 
@@ -1089,8 +1106,7 @@ void test_STS_SetTorqueEnable_Null_Pointer(void) {
 
 void test_STS_SetTorqueEnable_Error_Propagation(void) {
     uint8_t mock_hardware_error = 0x20; 
-    simulate_servo_response(TEST_VALID_ID, mock_hardware_error, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN; 
+    queue_mode_and_write_replies(STS_MODE_POSITION, mock_hardware_error);
 
     sts_result_t res = STS_SetTorqueEnable(&test_servo, 1U); 
 
@@ -1121,17 +1137,40 @@ static void assert_single_write16(uint8_t reg, uint16_t reg_value) {
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, dummy_uart_port.tx_buffer, EXPECTED_WRITE16_PACKET_LEN);
 }
 
-/* Exactly one WRITE8 of value to reg was sent; pins address, value, length and checksum. */
-static void assert_single_write8(uint8_t reg, uint8_t value) {
+/* A mode read and one move were sent; pins every byte of the move. */
+static void assert_last_move(uint16_t goal, uint16_t speed_limit, uint8_t acceleration) {
+    uint8_t expected[EXPECTED_MOVE_PACKET_LEN] = {
+        EXPECTED_HEADER_BYTE, EXPECTED_HEADER_BYTE, TEST_VALID_ID, EXPECTED_MOVE_LEN_BYTE, EXPECTED_INST_WRITE,
+        EXPECTED_REG_ACCELERATION, acceleration, (uint8_t)(goal & 0xFFU), (uint8_t)(goal >> 8), 0U, 0U,
+        (uint8_t)(speed_limit & 0xFFU), (uint8_t)(speed_limit >> 8), 0U
+    };
+    uint8_t sum = 0U;
+    for (uint32_t i = STS_IDX_ID; i < EXPECTED_MOVE_PACKET_LEN - 1U; i++) {
+        sum = (uint8_t)(sum + expected[i]);
+    }
+    expected[EXPECTED_MOVE_PACKET_LEN - 1U] = (uint8_t)~sum;
+
+    TEST_ASSERT_EQUAL_UINT32(2U, dummy_uart_port.tx_call_count);
+    TEST_ASSERT_EQUAL_UINT16(EXPECTED_MOVE_PACKET_LEN, dummy_uart_port.tx_len);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, dummy_uart_port.tx_buffer, EXPECTED_MOVE_PACKET_LEN);
+}
+
+/* The last packet sent was a WRITE8 of value to reg; pins address, value, length and checksum. */
+static void assert_last_write8(uint8_t reg, uint8_t value) {
     const uint8_t expected[EXPECTED_WRITE8_PACKET_LEN] = {
         EXPECTED_HEADER_BYTE, EXPECTED_HEADER_BYTE, TEST_VALID_ID, EXPECTED_WRITE8_LEN_BYTE,
         EXPECTED_INST_WRITE, reg, value,
         (uint8_t)~(TEST_VALID_ID + EXPECTED_WRITE8_LEN_BYTE + EXPECTED_INST_WRITE + reg + value)
     };
 
-    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
     TEST_ASSERT_EQUAL_UINT16(EXPECTED_WRITE8_PACKET_LEN, dummy_uart_port.tx_len);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, dummy_uart_port.tx_buffer, EXPECTED_WRITE8_PACKET_LEN);
+}
+
+/* That write was the only packet. */
+static void assert_single_write8(uint8_t reg, uint8_t value) {
+    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
+    assert_last_write8(reg, value);
 }
 
 static sts_bus_t   no_effect_bus;
@@ -1168,9 +1207,10 @@ void test_STS_SetTorqueEnable_Accepts_Only_0_And_1(void) {
     assert_single_write8(EXPECTED_REG_TORQUE_ENABLE, 0x00U);
 
     memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-    queue_write_ack();
+    queue_mode_and_write_replies(STS_MODE_POSITION, HW_STATUS_OK);
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&test_servo, 1U));
-    assert_single_write8(EXPECTED_REG_TORQUE_ENABLE, 0x01U);
+    TEST_ASSERT_EQUAL_UINT32(2U, dummy_uart_port.tx_call_count);
+    assert_last_write8(EXPECTED_REG_TORQUE_ENABLE, 0x01U);
 
     memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
     arm_no_effect_check();
@@ -1194,7 +1234,7 @@ void test_STS_Position_API_Null_Guards(void) {
     uint16_t pos = 0U;
     const uint16_t dummy_pos = 100U;
 
-    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTargetPosition(NULL, dummy_pos));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTargetPosition(NULL, dummy_pos, MOVE_LIMIT, MOVE_RAMP));
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_GetPresentPosition(NULL, &pos));
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_GetPresentPosition(&test_servo, NULL));
 }
@@ -1202,23 +1242,19 @@ void test_STS_Position_API_Null_Guards(void) {
 void test_STS_SetTargetPosition_Success(void) {
     const uint16_t target_pos = 2048U; 
     
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos);
+    queue_mode_and_write_replies(STS_MODE_POSITION, STS_STATUS_OK);
+    sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos, MOVE_LIMIT, MOVE_RAMP);
 
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0x0800U);
+    assert_last_move(0x0800U, MOVE_LIMIT, MOVE_RAMP);
 }
 
 void test_STS_SetTargetPosition_Hardware_Fault(void) {
     const uint16_t target_pos = 2048U; 
     const uint8_t hw_fault_code = STS_BIT_ERR_LOAD; 
     
-    simulate_servo_response(TEST_VALID_ID, hw_fault_code, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos);
+    queue_mode_and_write_replies(STS_MODE_POSITION, hw_fault_code);
+    sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos, MOVE_LIMIT, MOVE_RAMP);
     
     TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, res);
 }
@@ -1226,18 +1262,18 @@ void test_STS_SetTargetPosition_Hardware_Fault(void) {
 void test_STS_SetTargetPosition_Out_Of_Range(void) {
     const uint16_t out_of_range_pos = 5000U;
 
-    sts_result_t res = STS_SetTargetPosition(&test_servo, out_of_range_pos);
+    sts_result_t res = STS_SetTargetPosition(&test_servo, out_of_range_pos, MOVE_LIMIT, MOVE_RAMP);
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, res);
 }
 
-void test_STS_SetTargetPosition_Broadcast_No_Wait(void) {
+void test_STS_Goal_Alone_Broadcast_No_Wait(void) {
     const uint16_t target_pos = 2048U;
     
     test_servo.id = STS_ID_BROADCAST_SYNC;
     dummy_uart_port.rx_call_count = 0U; // Reset counter to ensure no reads occur 
 
-    sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos);
+    sts_result_t res = STS_Write16(&test_servo, STS_REG_GOAL_POSITION, target_pos);
 
     // Broadcast commands must return immediately without waiting for an ACK 
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
@@ -1350,32 +1386,28 @@ void test_STS_GetPresentPosition_Wrong_ID_Response(void) {
 void test_STS_SetTargetPosition_Min_Boundary(void) {
     const uint16_t min_pos = 0U; 
     
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    sts_result_t res = STS_SetTargetPosition(&test_servo, min_pos);
+    queue_mode_and_write_replies(STS_MODE_POSITION, STS_STATUS_OK);
+    sts_result_t res = STS_SetTargetPosition(&test_servo, min_pos, MOVE_LIMIT, MOVE_RAMP);
 
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0x0000U);
+    assert_last_move(0x0000U, MOVE_LIMIT, MOVE_RAMP);
 }
 
 void test_STS_SetTargetPosition_Max_Boundary(void) {
     const uint16_t max_pos = 4095U;
     
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    sts_result_t res = STS_SetTargetPosition(&test_servo, max_pos);
+    queue_mode_and_write_replies(STS_MODE_POSITION, STS_STATUS_OK);
+    sts_result_t res = STS_SetTargetPosition(&test_servo, max_pos, MOVE_LIMIT, MOVE_RAMP);
 
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0x0FFFU);
+    assert_last_move(0x0FFFU, MOVE_LIMIT, MOVE_RAMP);
 }
 
 void test_STS_SetTargetPosition_Just_Out_Of_Range(void) {
     const uint16_t off_by_one_pos = 4096U;
 
     arm_no_effect_check();
-    sts_result_t res = STS_SetTargetPosition(&test_servo, off_by_one_pos);
+    sts_result_t res = STS_SetTargetPosition(&test_servo, off_by_one_pos, MOVE_LIMIT, MOVE_RAMP);
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, res);
     assert_no_effect();
@@ -1386,11 +1418,11 @@ void test_STS_SetTargetPosition_Rejects_Value_Wider_Than_16_Bits(void) {
     const int32_t  negative_pos = -130972;     /* 0xFFFE0064 once unsigned: the low 16 bits are 100 */
 
     arm_no_effect_check();
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetPosition(&test_servo, wide_pos));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetPosition(&test_servo, wide_pos, MOVE_LIMIT, MOVE_RAMP));
     assert_no_effect();
 
     arm_no_effect_check();
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetPosition(&test_servo, (uint32_t)negative_pos));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetPosition(&test_servo, (uint32_t)negative_pos, MOVE_LIMIT, MOVE_RAMP));
     assert_no_effect();
 }
 
@@ -1399,7 +1431,7 @@ void test_STS_SetTargetPosition_Bus_Busy(void) {
     
     test_bus.transmit = mock_tx_busy; 
 
-    sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos);
+    sts_result_t res = STS_SetTargetPosition(&test_servo, target_pos, MOVE_LIMIT, MOVE_RAMP);
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_BUSY, res);
 
@@ -1643,8 +1675,7 @@ void test_STS_SetOperatingMode_Null_Guard(void) {
 }
 
 void test_STS_SetOperatingMode_Success(void) {
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
+    queue_mode_and_write_replies(EXPECTED_LOCK_CLOSED, STS_STATUS_OK);
 
     sts_result_t res = STS_SetOperatingMode(&test_servo, STS_MODE_SPEED);
 
@@ -1674,8 +1705,8 @@ void test_STS_SetOperatingMode_Rejects_Value_Wider_Than_8_Bits(void) {
     }
 }
 
-/* Each mode but PWM reaches the servo as its own value: one WRITE8 to 0x21, whole packet pinned. PWM mode takes
- * two writes and has its own tests. */
+/* Each mode but PWM reaches the servo as its own value: the lock is read, then one WRITE8 to 0x21, whole packet pinned.
+ * PWM mode takes two writes and has its own tests. */
 void test_STS_SetOperatingMode_Writes_Each_Mode(void) {
     static const struct { const char *name; sts_operating_mode_t mode; uint8_t wire_value; } cases[] = {
         {"position", STS_MODE_POSITION, 0x00U}, {"speed", STS_MODE_SPEED, 0x01U}, {"step", STS_MODE_STEP, 0x03U},
@@ -1690,10 +1721,10 @@ void test_STS_SetOperatingMode_Writes_Each_Mode(void) {
         };
 
         memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-        queue_write_ack();
+        queue_mode_and_write_replies(EXPECTED_LOCK_CLOSED, STS_STATUS_OK);
 
         TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, STS_SetOperatingMode(&test_servo, cases[i].mode), cases[i].name);
-        TEST_ASSERT_EQUAL_UINT32_MESSAGE(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count, cases[i].name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(2U, dummy_uart_port.tx_call_count, cases[i].name);
         TEST_ASSERT_EQUAL_UINT16_MESSAGE(EXPECTED_WRITE8_PACKET_LEN, dummy_uart_port.tx_len, cases[i].name);
         TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected, dummy_uart_port.tx_buffer, EXPECTED_WRITE8_PACKET_LEN, cases[i].name);
     }
@@ -1705,7 +1736,7 @@ void test_STS_SetOperatingMode_Writes_Each_Mode(void) {
 
 void test_STS_PWM_Step_Null_Guards(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTargetPWM(NULL, TARGET_VALID_PWM_CCW, STS_DIR_CCW));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTargetStep(NULL, TARGET_VALID_STEP_CCW, STS_DIR_CW));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTargetStep(NULL, TARGET_VALID_STEP_CCW, STS_DIR_CW, MOVE_LIMIT, MOVE_RAMP));
 }
 
 void test_STS_SetTargetPWM_Out_Of_Range(void) {
@@ -1719,7 +1750,7 @@ void test_STS_SetTargetPWM_Out_Of_Range(void) {
 void test_STS_SetTargetStep_Out_Of_Range(void) {
     const uint16_t out_of_range_step = STS_MAX_STEP + 1U;
     arm_no_effect_check();
-    sts_result_t res = STS_SetTargetStep(&test_servo, out_of_range_step, STS_DIR_CCW);
+    sts_result_t res = STS_SetTargetStep(&test_servo, out_of_range_step, STS_DIR_CCW, MOVE_LIMIT, MOVE_RAMP);
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, res);
     assert_no_effect();
 }
@@ -1742,11 +1773,11 @@ void test_STS_SetTargetStep_Rejects_Value_Wider_Than_16_Bits(void) {
     const int32_t  negative_step = -130972;     /* 0xFFFE0064 once unsigned: the low 16 bits are 100 */
 
     arm_no_effect_check();
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, wide_step, STS_DIR_CCW));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, wide_step, STS_DIR_CCW, MOVE_LIMIT, MOVE_RAMP));
     assert_no_effect();
 
     arm_no_effect_check();
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, (uint32_t)negative_step, STS_DIR_CCW));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, (uint32_t)negative_step, STS_DIR_CCW, MOVE_LIMIT, MOVE_RAMP));
     assert_no_effect();
 }
 
@@ -1765,7 +1796,7 @@ void test_STS_Direction_Outside_Enum_Rejected(void) {
         assert_no_effect();
 
         arm_no_effect_check();
-        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, TARGET_VALID_STEP_CCW, bad_dirs[i]));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, TARGET_VALID_STEP_CCW, bad_dirs[i], MOVE_LIMIT, MOVE_RAMP));
         assert_no_effect();
     }
 }
@@ -1780,19 +1811,16 @@ void test_STS_SetTargetPWM_Success(void) {
 }
 
 void test_STS_SetTargetStep_Success(void) {
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    sts_result_t res = STS_SetTargetStep(&test_servo, TARGET_VALID_STEP_CCW, STS_DIR_CCW);
+    queue_mode_and_write_replies(STS_MODE_STEP, STS_STATUS_OK);
+    sts_result_t res = STS_SetTargetStep(&test_servo, TARGET_VALID_STEP_CCW, STS_DIR_CCW, MOVE_LIMIT, MOVE_RAMP);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0x61A8U);
+    assert_last_move(0x61A8U, MOVE_LIMIT, MOVE_RAMP);
 }
 
 void test_STS_SetTargetStep_Reverse_Direction(void) {
-    queue_write_ack();
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetStep(&test_servo, TARGET_VALID_STEP_CCW, STS_DIR_CW));
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0xE1A8U);
+    queue_mode_and_write_replies(STS_MODE_STEP, STS_STATUS_OK);
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetStep(&test_servo, TARGET_VALID_STEP_CCW, STS_DIR_CW, MOVE_LIMIT, MOVE_RAMP));
+    assert_last_move(0xE1A8U, MOVE_LIMIT, MOVE_RAMP);
 }
 
 void test_STS_SetTargetPWM_Max_Boundary(void) {
@@ -1805,12 +1833,10 @@ void test_STS_SetTargetPWM_Max_Boundary(void) {
 }
 
 void test_STS_SetTargetStep_Max_Boundary(void) {
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    sts_result_t res = STS_SetTargetStep(&test_servo, STS_MAX_STEP, STS_DIR_CCW);
+    queue_mode_and_write_replies(STS_MODE_STEP, STS_STATUS_OK);
+    sts_result_t res = STS_SetTargetStep(&test_servo, STS_MAX_STEP, STS_DIR_CCW, MOVE_LIMIT, MOVE_RAMP);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0x7FFFU);
+    assert_last_move(0x7FFFU, MOVE_LIMIT, MOVE_RAMP);
 }
 
 void test_STS_SetTargetPWM_Max_Reverse(void) {
@@ -1821,10 +1847,9 @@ void test_STS_SetTargetPWM_Max_Reverse(void) {
 }
 
 void test_STS_SetTargetStep_Max_Reverse(void) {
-    queue_write_ack();
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetStep(&test_servo, STS_MAX_STEP, STS_DIR_CW));
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0xFFFFU);
+    queue_mode_and_write_replies(STS_MODE_STEP, STS_STATUS_OK);
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetStep(&test_servo, STS_MAX_STEP, STS_DIR_CW, MOVE_LIMIT, MOVE_RAMP));
+    assert_last_move(0xFFFFU, MOVE_LIMIT, MOVE_RAMP);
 }
 
 void test_STS_SetTargetPWM_Zero_Boundary(void) {
@@ -1842,12 +1867,10 @@ void test_STS_SetTargetPWM_Zero_Boundary(void) {
 }
 
 void test_STS_SetTargetStep_Zero_Boundary(void) {
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    sts_result_t res = STS_SetTargetStep(&test_servo, TARGET_ZERO, STS_DIR_CCW);
+    queue_mode_and_write_replies(STS_MODE_STEP, STS_STATUS_OK);
+    sts_result_t res = STS_SetTargetStep(&test_servo, TARGET_ZERO, STS_DIR_CCW, MOVE_LIMIT, MOVE_RAMP);
     TEST_ASSERT_EQUAL_INT(STS_OK, res);
-    assert_single_write16(EXPECTED_REG_GOAL_POSITION, 0x0000U);
+    assert_last_move(0x0000U, MOVE_LIMIT, MOVE_RAMP);
 }
 
 /* ==========================================================================
@@ -2006,50 +2029,8 @@ void test_STS_Telemetry_Preserves_State_On_Timeout(void) {
 }
 
 /* ==========================================================================
- * STS EEPROM & ID CONFIG TESTS
+ * ID AND LOCK: ARGUMENTS
  * ========================================================================== */
-
-void test_STS_SetEEPROMLock_Null_Guard(void) {
-    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetEEPROMLock(NULL, EEPROM_LOCK));
-}
-
-void test_STS_SetEEPROMLock_States(void) {
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, EEPROM_UNLOCK));
-    
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, EEPROM_LOCK));
-
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, TEST_MOCK_GARBAGE_LOCK));
-}
-
-void test_STS_SetEEPROMLock_Zero_Unlocks_Any_Other_Value_Locks(void) {
-    const uint32_t wide_lock     = 0x00000100U; /* 256: the low 8 bits are 0, the unlock value */
-    const int32_t  negative_lock = -131072;     /* 0xFFFE0000 once unsigned: the low 16 bits are 0 */
-
-    queue_write_ack();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, EEPROM_UNLOCK));
-    assert_single_write8(EXPECTED_REG_LOCK, 0x00U);
-
-    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-    queue_write_ack();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, EEPROM_LOCK));
-    assert_single_write8(EXPECTED_REG_LOCK, 0x01U);
-
-    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-    queue_write_ack();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, wide_lock));
-    assert_single_write8(EXPECTED_REG_LOCK, 0x01U);
-
-    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-    queue_write_ack();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetEEPROMLock(&test_servo, (uint32_t)negative_lock));
-    assert_single_write8(EXPECTED_REG_LOCK, 0x01U);
-}
 
 void test_STS_SetID_Null_Guard(void) {
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetID(NULL, TEST_MOCK_NEW_ID));
@@ -2081,47 +2062,24 @@ void test_STS_SetID_Rejects_Broadcast_Handle(void) {
     test_servo.id = TEST_VALID_ID;
 }
 
-/* The raw writes reach the ID register too: an 8-bit write at 0x05, a 16-bit write at 0x04 or 0x05. */
-void test_STS_Raw_Write_Rejects_Broadcast_ID_Register(void) {
-    const uint8_t handles[] = { STS_ID_BROADCAST_SYNC, STS_ID_BROADCAST_ASYNC };
+/* The ID and the lock have their own functions: no other write reaches 0x05 or 0x37, from any handle, not even as the
+ * second byte of a 16-bit write. */
+void test_STS_Write_Refuses_The_ID_And_The_Lock(void) {
+    const uint8_t handles[] = { TEST_VALID_ID, STS_ID_BROADCAST_SYNC, STS_ID_BROADCAST_ASYNC };
+    const uint8_t targets[] = { EXPECTED_REG_ID, EXPECTED_REG_LOCK };
 
-    for (uint32_t i = 0U; i < sizeof(handles); i++) {
-        test_servo.id = handles[i];
+    for (uint32_t i = 0U; i < sizeof(handles) * sizeof(targets); i++) {
+        const uint8_t reg = targets[i % sizeof(targets)];
+        test_servo.id = handles[i / sizeof(targets)];
         arm_no_effect_check();
-        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write8(&test_servo, STS_REG_ID, TEST_MOCK_NEW_ID));
-        assert_no_effect();
-
-        arm_no_effect_check();
-        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write16(&test_servo, STS_REG_ID, TEST_MOCK_NEW_ID));
-        assert_no_effect();
-
-        arm_no_effect_check();
-        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM,
-                              STS_Write16(&test_servo, STS_REG_ID - 1U, (uint16_t)(TEST_MOCK_NEW_ID << 8U)));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write8(&test_servo, reg, TEST_MOCK_NEW_ID));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write16(&test_servo, reg, TEST_MOCK_NEW_ID));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write16(&test_servo, (uint8_t)(reg - 1U), TEST_MOCK_NEW_ID << 8U));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write8Verified(&test_servo, reg, TEST_MOCK_NEW_ID));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write16Verified(&test_servo, reg, TEST_MOCK_NEW_ID));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write16Verified(&test_servo, (uint8_t)(reg - 1U), TEST_MOCK_NEW_ID << 8U));
         assert_no_effect();
     }
-    test_servo.id = TEST_VALID_ID;
-}
-
-/* Only the ID register is blocked: a broadcast write next to it, such as the baud rate at 0x06, still goes out. */
-void test_STS_Raw_Write_Broadcast_Beside_ID_Register_Sent(void) {
-    test_servo.id = STS_ID_BROADCAST_SYNC;
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write8(&test_servo, STS_REG_ID - 1U, 0x00U));
-    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
-    TEST_ASSERT_EQUAL_HEX8(STS_REG_ID - 1U, dummy_uart_port.tx_buffer[STS_IDX_PARAM_START]);
-
-    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write8(&test_servo, STS_REG_ID + 1U, 0x00U));
-    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
-    TEST_ASSERT_EQUAL_HEX8(STS_REG_ID + 1U, dummy_uart_port.tx_buffer[STS_IDX_PARAM_START]);
-
-    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write16(&test_servo, STS_REG_ID - 2U, 0x0000U));
-    TEST_ASSERT_EQUAL_UINT32(EXACTLY_ONE_CALL, dummy_uart_port.tx_call_count);
-    TEST_ASSERT_EQUAL_HEX8(STS_REG_ID - 2U, dummy_uart_port.tx_buffer[STS_IDX_PARAM_START]);
-
-    test_servo.id = TEST_VALID_ID;
 }
 
 void test_STS_SetID_Rejects_Value_Wider_Than_8_Bits(void) {
@@ -2135,31 +2093,6 @@ void test_STS_SetID_Rejects_Value_Wider_Than_8_Bits(void) {
     arm_no_effect_check();
     TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetID(&test_servo, (uint32_t)negative_id));
     assert_no_effect();
-}
-
-void test_STS_SetID_Success(void) {
-    const uint8_t high_id = 253U; /* the highest unicast ID; bit 7 is set */
-
-    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&test_servo, high_id));
-    assert_single_write8(EXPECTED_REG_ID, 0xFDU);
-    /* Measured on the bench: the acknowledgement carries the old ID, and the servo then answers only at the new one. */
-    TEST_ASSERT_EQUAL_UINT8(high_id, test_servo.id);
-}
-
-/* After a lost or faulted reply the change is unknown, so the handle keeps the old ID. */
-_Static_assert(TEST_MOCK_NEW_ID != TEST_VALID_ID, "a handle moved to the new ID must be told apart from one that stayed");
-void test_STS_SetID_Handle_Kept_Unless_Acknowledged(void) {
-    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetID(&test_servo, TEST_MOCK_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, test_servo.id);
-
-    memset(&dummy_uart_port, 0, sizeof(dummy_uart_port));
-    simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_LOAD, NULL, PAYLOAD_LEN_NONE, dummy_uart_port.rx_buffer);
-    dummy_uart_port.rx_len = EXPECTED_WRITE_ACK_LEN;
-    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetID(&test_servo, TEST_MOCK_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, test_servo.id);
 }
 
 /* ==========================================================================
@@ -3191,7 +3124,7 @@ void test_STS_Max_Read_Retries_255_Rejects_Writes(void) {
     sts_bus_t bus_snapshot;
     memcpy(&bus_snapshot, &test_bus, sizeof(sts_bus_t));
 
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetStep(&test_servo, LIMIT_TEST_STEPS, STS_DIR_CW));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_Write16(&test_servo, STS_REG_GOAL_POSITION, LIMIT_TEST_STEPS));
     TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
     TEST_ASSERT_STRUCT_UNCHANGED(&bus_snapshot, &test_bus, sts_bus_t);
 }
@@ -3235,7 +3168,7 @@ void test_STS_Max_Read_Retries_254_Write_Makes_One_Attempt(void) {
     use_scan(NULL, 0U);
     test_bus.max_read_retries = RETRIES_LIMIT_LITERAL;
 
-    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetTargetStep(&test_servo, LIMIT_TEST_STEPS, STS_DIR_CW));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_Write16(&test_servo, STS_REG_GOAL_POSITION, LIMIT_TEST_STEPS));
     TEST_ASSERT_EQUAL_UINT32(1U, script.tx_count);
     TEST_ASSERT_EQUAL_UINT32(0U, script.flush_count);
     TEST_ASSERT_EQUAL_UINT32(0U, test_bus.total_retries);
@@ -3344,6 +3277,13 @@ static void assert_rx_buf_contained(const char *msg) {
     }
 }
 
+static void assert_len_counters(len_counters_t delta, const char *msg) {
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_TRANSACTIONS + delta.transactions, len_bus.bus.total_transactions, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_RETRIES + delta.retries, len_bus.bus.total_retries, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_RETRY_SAVES + delta.saves, len_bus.bus.retry_saves, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_HARD_FAILURES + delta.hard, len_bus.bus.hard_failures, msg);
+}
+
 /* Transmits (each equal to packet, unless NULL), flushes, counter deltas from the seeds, rx_buf contained. */
 static void assert_len_outcome(const uint8_t *packet, uint16_t packet_len, uint32_t tx, uint32_t flushes,
                                len_counters_t delta, const char *msg) {
@@ -3353,10 +3293,7 @@ static void assert_len_outcome(const uint8_t *packet, uint16_t packet_len, uint3
         TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(packet, script.tx_log[i], packet_len, msg);
     }
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(flushes, script.flush_count, msg);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_TRANSACTIONS + delta.transactions, len_bus.bus.total_transactions, msg);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_RETRIES + delta.retries, len_bus.bus.total_retries, msg);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_RETRY_SAVES + delta.saves, len_bus.bus.retry_saves, msg);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_HARD_FAILURES + delta.hard, len_bus.bus.hard_failures, msg);
+    assert_len_counters(delta, msg);
     assert_rx_buf_contained(msg);
 }
 
@@ -3537,17 +3474,14 @@ void test_STS_Broadcast_Write_First_Attempt_No_Save(void) {
  * ========================================================================== */
 
 #define RT_STEPS                    1000U
-#define RT_NEW_ID                   11U
 #define RT_FOREIGN_ID               20U
 #define RT_ACK_LEN_BYTE             0x02U     /* Length byte of a write acknowledgement */
 #define RT_LEN_BITS                 8U
 #define RT_STAGE1_ONLY              4U        /* Header, ID and length byte: a reply cut before stage 2 */
 #define RT_CORRUPT_BYTE             0xEEU
 
-/* SetTargetStep(1000, CW) to ID 10: WRITE16 0x2A, 1000 with the direction bit. */
+/* 1000 steps CW written alone to ID 10: WRITE16 0x2A, 1000 with the direction bit. */
 static const uint8_t rt_step_packet[] = {0xFFU, 0xFFU, 0x0AU, 0x05U, 0x03U, 0x2AU, 0xE8U, 0x83U, 0x58U};
-/* SetID(11) to ID 10: WRITE8 0x05. */
-static const uint8_t rt_set_id_packet[] = {0xFFU, 0xFFU, 0x0AU, 0x04U, 0x03U, 0x05U, 0x0BU, 0xDEU};
 
 static uint8_t rt_ack[EXPECTED_WRITE_ACK_LEN];
 static uint8_t rt_ack_hw[EXPECTED_WRITE_ACK_LEN];
@@ -3569,7 +3503,7 @@ static sts_result_t rt_read(uint16_t *pos) {
 }
 
 static sts_result_t rt_write(void) {
-    return STS_SetTargetStep(&len_servo, RT_STEPS, STS_DIR_CW);
+    return STS_Write16(&len_servo, STS_REG_GOAL_POSITION, RT_STEPS | STS_SPEED_DIRECTION_BIT);
 }
 
 void test_STS_Read_Valid_Reply_One_Attempt(void) {
@@ -3876,16 +3810,6 @@ void test_STS_Write_Not_Retried_After_Any_Ack_Length_Bit_Flip(void) {
     }
 }
 
-void test_STS_SetID_Not_Resent_After_Corrupted_Ack(void) {
-    const mock_step_t steps[] = { {rt_bad, EXPECTED_WRITE_ACK_LEN, STS_OK} };
-    use_rt_bus(steps, 1U, LEN_RETRIES);
-    memcpy(rt_bad, rt_ack, EXPECTED_WRITE_ACK_LEN);
-    rt_bad[IDX_LENGTH_BYTE] = (uint8_t)(RT_ACK_LEN_BYTE | 0x80U);
-
-    TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_SetID(&len_servo, RT_NEW_ID));
-    assert_len_outcome(rt_set_id_packet, sizeof(rt_set_id_packet), 1U, 1U, (len_counters_t){1U, 0U, 0U, 1U}, NULL);
-}
-
 /* --- Every API function --- */
 
 typedef sts_result_t (*rt_call_t)(sts_servo_t *servo);
@@ -3917,24 +3841,18 @@ static const rt_api_t rt_reads[] = {
     {"servo_ping", rt_ping, EXPECTED_WRITE_ACK_LEN},
 };
 
-static sts_result_t rt_torque(sts_servo_t *s)  { return STS_SetTorqueEnable(s, STS_TORQUE_ENABLE); }
-static sts_result_t rt_mode(sts_servo_t *s)    { return STS_SetOperatingMode(s, STS_MODE_SPEED); }
-static sts_result_t rt_goal(sts_servo_t *s)    { return STS_SetTargetPosition(s, LEN_POSITION_VALUE); }
+static sts_result_t rt_torque(sts_servo_t *s)  { return STS_SetTorqueEnable(s, STS_TORQUE_DISABLE); }
 static sts_result_t rt_speed(sts_servo_t *s)   { return STS_SetTargetSpeed(s, RT_STEPS, STS_DIR_CW); }
 static sts_result_t rt_accel(sts_servo_t *s)   { return STS_SetTargetAcceleration(s, TEST_VAL_8BIT); }
 static sts_result_t rt_pwm(sts_servo_t *s)     { return STS_SetTargetPWM(s, RT_STEPS, STS_DIR_CW); }
-static sts_result_t rt_step(sts_servo_t *s)    { return STS_SetTargetStep(s, RT_STEPS, STS_DIR_CW); }
 static sts_result_t rt_limit(sts_servo_t *s)   { return STS_SetTorqueLimit(s, RT_STEPS); }
-static sts_result_t rt_lock(sts_servo_t *s)    { return STS_SetEEPROMLock(s, EEPROM_LOCK); }
-static sts_result_t rt_set_id(sts_servo_t *s)  { return STS_SetID(s, RT_NEW_ID); }
 static sts_result_t rt_write8(sts_servo_t *s)  { return STS_Write8(s, STS_REG_TORQUE_ENABLE, STS_TORQUE_ENABLE); }
 static sts_result_t rt_write16(sts_servo_t *s) { return STS_Write16(s, STS_REG_GOAL_POSITION, LEN_POSITION_VALUE); }
 
+/* The functions that write to a setting read the servo's lock first and have their own tests. */
 static const rt_api_t rt_writes[] = {
-    {"SetTorqueEnable", rt_torque, 0U}, {"SetOperatingMode", rt_mode, 0U}, {"SetTargetPosition", rt_goal, 0U},
-    {"SetTargetSpeed", rt_speed, 0U}, {"SetTargetAcceleration", rt_accel, 0U}, {"SetTargetPWM", rt_pwm, 0U},
-    {"SetTargetStep", rt_step, 0U}, {"SetTorqueLimit", rt_limit, 0U}, {"SetEEPROMLock", rt_lock, 0U},
-    {"SetID", rt_set_id, 0U}, {"Write8", rt_write8, 0U}, {"Write16", rt_write16, 0U},
+    {"SetTorqueEnable", rt_torque, 0U}, {"SetTargetSpeed", rt_speed, 0U}, {"SetTargetAcceleration", rt_accel, 0U},
+    {"SetTargetPWM", rt_pwm, 0U}, {"SetTorqueLimit", rt_limit, 0U}, {"Write8", rt_write8, 0U}, {"Write16", rt_write16, 0U},
 };
 
 void test_STS_Every_Read_Function_Retried(void) {
@@ -3950,6 +3868,7 @@ void test_STS_Every_Read_Function_Retried(void) {
         TEST_ASSERT_EQUAL_UINT16_MESSAGE(script.tx_log_len[0], script.tx_log_len[1], rt_reads[i].name);
         TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(script.tx_log[0], script.tx_log[1], script.tx_log_len[0], rt_reads[i].name);
         assert_len_outcome(NULL, 0U, 2U, 1U, (len_counters_t){1U, 1U, 1U, 0U}, rt_reads[i].name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(EXPECTED_REPLY_TIMEOUT_MS, script.last_timeout_ms, rt_reads[i].name);
     }
 }
 
@@ -3960,6 +3879,7 @@ void test_STS_Every_Write_Function_Single_Attempt(void) {
         TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_TIMEOUT, rt_writes[i].call(&len_servo), rt_writes[i].name);
         TEST_ASSERT_EQUAL_HEX8_MESSAGE(EXPECTED_INST_WRITE, script.tx_log[0][STS_IDX_INSTRUCTION], rt_writes[i].name);
         assert_len_outcome(NULL, 0U, 1U, 0U, (len_counters_t){1U, 0U, 0U, 1U}, rt_writes[i].name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(EXPECTED_REPLY_TIMEOUT_MS, script.last_timeout_ms, rt_writes[i].name);
     }
 }
 
@@ -4051,8 +3971,7 @@ void test_STS_Write_Not_Sent_When_Packet_Cannot_Be_Built(void) {
 
 static uint8_t vw_rb8[VW_REPLY_SLOTS][EXPECTED_READ8_ACK_LEN];
 static uint8_t vw_rb16[VW_REPLY_SLOTS][EXPECTED_READ16_ACK_LEN];
-static uint8_t vw_ping_new[EXPECTED_WRITE_ACK_LEN];
-static uint8_t vw_ping_new_hw[EXPECTED_WRITE_ACK_LEN];
+static uint8_t vw_lock_closed[EXPECTED_READ8_ACK_LEN];
 
 /* 8-bit read reply from ID 10 carrying v, in a slot. */
 static const uint8_t *vw_read8(uint8_t slot, uint8_t v) {
@@ -4068,22 +3987,20 @@ static const uint8_t *vw_read16(uint8_t slot, uint16_t v) {
 }
 
 static void use_vw_bus(const mock_step_t *steps, uint16_t step_count) {
-    simulate_servo_response(VW_NEW_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, vw_ping_new);
-    simulate_servo_response(VW_NEW_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, vw_ping_new_hw);
+    const uint8_t closed = EXPECTED_LOCK_CLOSED;
+    simulate_servo_response(TEST_VALID_ID, STS_STATUS_OK, &closed, PAYLOAD_LEN_1_BYTE, vw_lock_closed);
     use_rt_bus(steps, step_count, LEN_RETRIES);
 }
 
-/* Packets sent, in order: 'W' write, 'R' read, 'P' ping; each addressed to `ids[i]`, writes and reads at `reg`. */
+/* Packets sent, in order: 'W' write and 'R' read at `reg`, 'L' read of the lock; each addressed to `ids[i]`. */
 static void assert_vw_traffic(const char *kinds, const uint8_t *ids, uint8_t reg) {
     uint32_t n = (uint32_t)strlen(kinds);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(n, script.tx_count, "packet count");
     for (uint32_t i = 0U; i < n; i++) {
-        uint8_t inst = (kinds[i] == 'W') ? EXPECTED_INST_WRITE : (kinds[i] == 'R') ? VW_INST_READ : EXPECTED_INST_PING;
+        uint8_t inst = (kinds[i] == 'W') ? EXPECTED_INST_WRITE : VW_INST_READ;
         TEST_ASSERT_EQUAL_HEX8_MESSAGE(inst, script.tx_log[i][STS_IDX_INSTRUCTION], "instruction");
         TEST_ASSERT_EQUAL_HEX8_MESSAGE(ids[i], script.tx_log[i][STS_IDX_ID], "packet id");
-        if (kinds[i] != 'P') {
-            TEST_ASSERT_EQUAL_HEX8_MESSAGE(reg, script.tx_log[i][VW_IDX_ADDRESS], "register");
-        }
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE((kinds[i] == 'L') ? EXPECTED_REG_LOCK : reg, script.tx_log[i][VW_IDX_ADDRESS], "register");
     }
 }
 
@@ -4091,6 +4008,7 @@ static const uint8_t vw_id10[] = {10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U};
 
 #define VW_ACK                      {rt_ack, EXPECTED_WRITE_ACK_LEN, STS_OK}
 #define VW_LOST                     {NULL, 0U, STS_OK}
+#define VW_CLOSED                   {vw_lock_closed, EXPECTED_READ8_ACK_LEN, STS_OK}
 #define VW_RB8(slot, v)             {vw_read8((slot), (v)), EXPECTED_READ8_ACK_LEN, STS_OK}
 #define VW_RB16(slot, v)            {vw_read16((slot), (v)), EXPECTED_READ16_ACK_LEN, STS_OK}
 #define VW_COUNT(a)                 ((uint16_t)(sizeof(a) / sizeof((a)[0])))
@@ -4171,52 +4089,52 @@ void test_STS_WriteVerified_Rejects_Null_And_Broadcast(void) {
 /* --- Absolute registers: re-sent once when the read-back differs or fails --- */
 
 void test_STS_SetTorqueEnableVerified_Confirmed(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, VW_TORQUE_ON) };
+    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, VW_TORQUE_OFF) };
     use_vw_bus(steps, VW_COUNT(steps));
 
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
     assert_vw_traffic("WR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
 void test_STS_SetTorqueEnableVerified_Resent_Once_After_Mismatch(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, VW_TORQUE_OFF), VW_ACK, VW_RB8(1U, VW_TORQUE_ON) };
+    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, VW_TORQUE_ON), VW_ACK, VW_RB8(1U, VW_TORQUE_OFF) };
     use_vw_bus(steps, VW_COUNT(steps));
 
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
     assert_vw_traffic("WRWR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
 void test_STS_SetTorqueEnableVerified_Second_Mismatch_Final(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, VW_TORQUE_OFF), VW_ACK, VW_RB8(1U, VW_TORQUE_OFF),
-                                  VW_ACK, VW_RB8(2U, VW_TORQUE_ON) };
+    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, VW_TORQUE_ON), VW_ACK, VW_RB8(1U, VW_TORQUE_ON),
+                                  VW_ACK, VW_RB8(2U, VW_TORQUE_OFF) };
     use_vw_bus(steps, VW_COUNT(steps));
 
-    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
     assert_vw_traffic("WRWR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
 void test_STS_SetTorqueEnableVerified_Lost_Ack_Not_Resent_When_Applied(void) {
-    const mock_step_t steps[] = { VW_LOST, VW_RB8(0U, VW_TORQUE_ON) };
+    const mock_step_t steps[] = { VW_LOST, VW_RB8(0U, VW_TORQUE_OFF) };
     use_vw_bus(steps, VW_COUNT(steps));
 
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
     assert_vw_traffic("WR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
 void test_STS_SetTorqueEnableVerified_Resent_After_Failed_Read_Back(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_LOST, VW_LOST, VW_LOST, VW_ACK, VW_RB8(0U, VW_TORQUE_ON) };
+    const mock_step_t steps[] = { VW_ACK, VW_LOST, VW_LOST, VW_LOST, VW_ACK, VW_RB8(0U, VW_TORQUE_OFF) };
     use_vw_bus(steps, VW_COUNT(steps));
 
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
     assert_vw_traffic("WRRRWR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
 void test_STS_SetTorqueEnableVerified_Second_Read_Back_Failure_Final(void) {
     const mock_step_t steps[] = { VW_ACK, VW_LOST, VW_LOST, VW_LOST, VW_ACK, VW_LOST, VW_LOST, VW_LOST,
-                                  VW_ACK, VW_RB8(0U, VW_TORQUE_ON) };
+                                  VW_ACK, VW_RB8(0U, VW_TORQUE_OFF) };
     use_vw_bus(steps, VW_COUNT(steps));
 
-    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
     assert_vw_traffic("WRRRWRRR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
@@ -4241,12 +4159,13 @@ void test_STS_SetTorqueEnableVerified_Rejects_Value_Wider_Than_8_Bits(void) {
 }
 
 void test_STS_SetOperatingModeVerified_Resends_Once(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, STS_MODE_POSITION), VW_ACK, VW_RB8(1U, STS_MODE_SPEED) };
+    const mock_step_t steps[] = { VW_CLOSED, VW_ACK, VW_RB8(0U, STS_MODE_POSITION),
+                                  VW_CLOSED, VW_ACK, VW_RB8(1U, STS_MODE_SPEED) };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_SPEED));
-    assert_vw_traffic("WRWR", vw_id10, STS_REG_OPERATION_MODE);
-    TEST_ASSERT_EQUAL_HEX8(STS_MODE_SPEED, script.tx_log[2][VW_IDX_VALUE]);
+    assert_vw_traffic("LWRLWR", vw_id10, STS_REG_OPERATION_MODE);
+    TEST_ASSERT_EQUAL_HEX8(STS_MODE_SPEED, script.tx_log[4][VW_IDX_VALUE]);
 }
 
 void test_STS_SetOperatingModeVerified_Rejects_Invalid_Mode(void) {
@@ -4296,78 +4215,6 @@ void test_STS_SetTorqueEnableVerified_Rejects_Null(void) {
     use_vw_bus(NULL, 0U);
     TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTorqueEnableVerified(NULL, VW_TORQUE_ON));
     TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
-}
-
-/* --- ID change: confirmed by a ping at the new ID, never re-sent --- */
-
-static const uint8_t vw_id_write_then_ping[] = {10U, VW_NEW_ID, VW_NEW_ID, VW_NEW_ID};
-
-void test_STS_SetIDVerified_Confirmed_Updates_Handle(void) {
-    const mock_step_t steps[] = { VW_ACK, {vw_ping_new, EXPECTED_WRITE_ACK_LEN, STS_OK} };
-    use_vw_bus(steps, VW_COUNT(steps));
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    assert_vw_traffic("WP", vw_id_write_then_ping, STS_REG_ID);
-    TEST_ASSERT_EQUAL_HEX8(VW_NEW_ID, script.tx_log[0][VW_IDX_VALUE]);
-    TEST_ASSERT_EQUAL_UINT8(VW_NEW_ID, len_servo.id);
-}
-
-void test_STS_SetIDVerified_Unconfirmed_Keeps_Handle(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_LOST, VW_LOST, VW_LOST, VW_ACK };
-    use_vw_bus(steps, VW_COUNT(steps));
-
-    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    assert_vw_traffic("WPPP", vw_id_write_then_ping, STS_REG_ID);
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
-}
-
-void test_STS_SetIDVerified_Lost_Ack_Confirmed_By_Ping(void) {
-    const mock_step_t steps[] = { VW_LOST, {vw_ping_new, EXPECTED_WRITE_ACK_LEN, STS_OK} };
-    use_vw_bus(steps, VW_COUNT(steps));
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    assert_vw_traffic("WP", vw_id_write_then_ping, STS_REG_ID);
-    TEST_ASSERT_EQUAL_UINT8(VW_NEW_ID, len_servo.id);
-}
-
-/* A fault flag in the ping reply still proves the servo answers at the new ID. */
-void test_STS_SetIDVerified_Hardware_Status_Confirms(void) {
-    const mock_step_t steps[] = { VW_ACK, {vw_ping_new_hw, EXPECTED_WRITE_ACK_LEN, STS_OK} };
-    use_vw_bus(steps, VW_COUNT(steps));
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT8(VW_NEW_ID, len_servo.id);
-}
-
-/* A misconfigured bus sends nothing, so the argument error is reported, not VERIFY. */
-void test_STS_SetIDVerified_Reports_Rejected_Write(void) {
-    use_vw_bus(NULL, 0U);
-    len_bus.bus.max_read_retries = RETRIES_WRAPPING;
-
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
-}
-
-void test_STS_SetIDVerified_Rejects_Broadcast_And_Null(void) {
-    use_vw_bus(NULL, 0U);
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, STS_ID_BROADCAST_SYNC));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, STS_ID_BROADCAST_ASYNC));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetIDVerified(NULL, VW_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
-}
-
-void test_STS_SetIDVerified_Rejects_Value_Wider_Than_8_Bits(void) {
-    const uint32_t wide_id     = 0x0000010BU; /* 267: the low 8 bits are 11, a free ID */
-    const int32_t  negative_id = -131061;     /* 0xFFFE000B once unsigned: the low 16 bits are 11 */
-
-    use_vw_bus(NULL, 0U);
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, wide_id));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, (uint32_t)negative_id));
-    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
-    TEST_ASSERT_EQUAL_UINT32(0U, script.rx_count);
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
 }
 
 /* --- 16-bit fault paths --- */
@@ -4440,11 +4287,11 @@ static void vw_from_id(uint8_t id) {
 }
 
 void test_STS_SetOperatingModeVerified_Accepts_Step_Mode(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_RB8(0U, STS_MODE_STEP) };
+    const mock_step_t steps[] = { VW_CLOSED, VW_ACK, VW_RB8(0U, STS_MODE_STEP) };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_STEP));
-    assert_vw_traffic("WR", vw_id10, STS_REG_OPERATION_MODE);
+    assert_vw_traffic("LWR", vw_id10, STS_REG_OPERATION_MODE);
 }
 
 void test_STS_SetOperatingModeVerified_Rejects_First_Invalid_Mode(void) {
@@ -4459,7 +4306,8 @@ void test_STS_SetOperatingModeVerified_Rejects_First_Invalid_Mode(void) {
 
 static uint8_t vw_ack_hw[EXPECTED_WRITE_ACK_LEN];
 
-/* Packets sent to ID 10, in order: 'c' and 'm' write 0 to 0x2C and the PWM mode to 0x21; 'C' and 'M' read them. */
+/* Packets sent to ID 10, in order: 'c' and 'm' write 0 to 0x2C and the PWM mode to 0x21; 'C' and 'M' read them, and 'L'
+ * the lock. */
 static void assert_pwm_entry(const char *packets) {
     uint32_t n = (uint32_t)strlen(packets);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(n, script.tx_count, "packet count");
@@ -4467,9 +4315,10 @@ static void assert_pwm_entry(const char *packets) {
         const uint8_t *sent = script.tx_log[i];
         uint8_t is_clear = (packets[i] == 'c' || packets[i] == 'C') ? 1U : 0U;
         uint8_t is_write = (packets[i] == 'c' || packets[i] == 'm') ? 1U : 0U;
+        uint8_t reg = (is_clear != 0U) ? EXPECTED_REG_GOAL_PWM : (packets[i] == 'L') ? EXPECTED_REG_LOCK : EXPECTED_REG_OPERATION_MODE;
         TEST_ASSERT_EQUAL_HEX8_MESSAGE(TEST_VALID_ID, sent[STS_IDX_ID], "packet id");
         TEST_ASSERT_EQUAL_HEX8_MESSAGE((is_write != 0U) ? EXPECTED_INST_WRITE : VW_INST_READ, sent[STS_IDX_INSTRUCTION], "instruction");
-        TEST_ASSERT_EQUAL_HEX8_MESSAGE((is_clear != 0U) ? EXPECTED_REG_GOAL_PWM : EXPECTED_REG_OPERATION_MODE, sent[VW_IDX_ADDRESS], "register");
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(reg, sent[VW_IDX_ADDRESS], "register");
         if (packets[i] == 'c') {
             TEST_ASSERT_EQUAL_UINT16_MESSAGE(EXPECTED_WRITE16_PACKET_LEN, script.tx_log_len[i], "clear length");
             TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x00U, sent[VW_IDX_VALUE], "clear low byte");
@@ -4481,11 +4330,11 @@ static void assert_pwm_entry(const char *packets) {
 }
 
 void test_STS_SetOperatingMode_PWM_Clears_Goal_PWM_First(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_ACK };
+    const mock_step_t steps[] = { VW_ACK, VW_CLOSED, VW_ACK };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cm");
+    assert_pwm_entry("cLm");
 }
 
 void test_STS_SetOperatingMode_PWM_Not_Entered_When_Clear_Fails(void) {
@@ -4506,50 +4355,50 @@ void test_STS_SetOperatingMode_PWM_Not_Entered_When_Clear_Fails(void) {
 /* A fault flag on the clear is not a failure: the mode is written and the fault is reported. */
 void test_STS_SetOperatingMode_PWM_Entered_When_Servo_Flags_Fault(void) {
     simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, vw_ack_hw);
-    const mock_step_t steps[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK} };
+    const mock_step_t steps[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_CLOSED, {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK} };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cm");
+    assert_pwm_entry("cLm");
 }
 
 /* The fault is on the clear only: the result is the mode write's own, clean or lost. */
 void test_STS_SetOperatingMode_PWM_Returns_Mode_Result_After_Faulted_Clear(void) {
     simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, vw_ack_hw);
-    const mock_step_t clean[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_ACK };
+    const mock_step_t clean[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_CLOSED, VW_ACK };
     use_vw_bus(clean, VW_COUNT(clean));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cm");
+    assert_pwm_entry("cLm");
 
-    const mock_step_t lost[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_LOST };
+    const mock_step_t lost[] = { {vw_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK}, VW_CLOSED, VW_LOST };
     use_vw_bus(lost, VW_COUNT(lost));
     TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cm");
+    assert_pwm_entry("cLm");
 }
 
 void test_STS_SetOperatingMode_PWM_Reports_Failed_Mode_Write(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_LOST, VW_ACK };
+    const mock_step_t steps[] = { VW_ACK, VW_CLOSED, VW_LOST, VW_ACK };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cm");
+    assert_pwm_entry("cLm");
 }
 
 void test_STS_SetOperatingModeVerified_PWM_Confirms_Clear_Then_Mode(void) {
-    const mock_step_t steps[] = { VW_ACK, VW_RB16(0U, 0U), VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+    const mock_step_t steps[] = { VW_ACK, VW_RB16(0U, 0U), VW_CLOSED, VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cCmM");
+    assert_pwm_entry("cCLmM");
 }
 
 void test_STS_SetOperatingModeVerified_PWM_Clear_Resent_Once(void) {
     const mock_step_t steps[] = { VW_LOST, VW_RB16(0U, VW_LEFT_OVER_PWM), VW_ACK, VW_RB16(1U, 0U),
-                                  VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+                                  VW_CLOSED, VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cCcCmM");
+    assert_pwm_entry("cCcCLmM");
 }
 
 void test_STS_SetOperatingModeVerified_PWM_Not_Entered_When_Clear_Unconfirmed(void) {
@@ -4574,11 +4423,11 @@ void test_STS_SetOperatingModeVerified_PWM_Fault_Flag_Still_Confirms_Mode(void) 
     simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, zero, STS_DATA_LEN_16BIT, vw_rb16[0]);
     simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, &mode, PAYLOAD_LEN_1_BYTE, vw_rb8[0]);
     const mock_step_t steps[] = { VW_ACK, {vw_rb16[0], EXPECTED_READ16_ACK_LEN, STS_OK},
-                                  VW_ACK, {vw_rb8[0], EXPECTED_READ8_ACK_LEN, STS_OK} };
+                                  VW_CLOSED, VW_ACK, {vw_rb8[0], EXPECTED_READ8_ACK_LEN, STS_OK} };
     use_vw_bus(steps, VW_COUNT(steps));
 
     TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cCmM");
+    assert_pwm_entry("cCLmM");
 }
 
 /* The fault is on the clear only: an unconfirmed mode must not be reported as confirmed with a fault. */
@@ -4586,16 +4435,17 @@ void test_STS_SetOperatingModeVerified_PWM_Returns_Mode_Result_After_Faulted_Cle
     const uint8_t zero[STS_DATA_LEN_16BIT] = {0U, 0U};
     simulate_servo_response(TEST_VALID_ID, STS_BIT_ERR_OVERHEAT, zero, STS_DATA_LEN_16BIT, vw_rb16[0]);
     const mock_step_t clean[] = { VW_ACK, {vw_rb16[0], EXPECTED_READ16_ACK_LEN, STS_OK},
-                                  VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
+                                  VW_CLOSED, VW_ACK, VW_RB8(0U, STS_MODE_PWM) };
     use_vw_bus(clean, VW_COUNT(clean));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cCmM");
+    assert_pwm_entry("cCLmM");
 
     const mock_step_t not_applied[] = { VW_ACK, {vw_rb16[0], EXPECTED_READ16_ACK_LEN, STS_OK},
-                                        VW_ACK, VW_RB8(0U, STS_MODE_POSITION), VW_ACK, VW_RB8(1U, STS_MODE_POSITION) };
+                                        VW_CLOSED, VW_ACK, VW_RB8(0U, STS_MODE_POSITION),
+                                        VW_CLOSED, VW_ACK, VW_RB8(1U, STS_MODE_POSITION) };
     use_vw_bus(not_applied, VW_COUNT(not_applied));
     TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
-    assert_pwm_entry("cCmMmM");
+    assert_pwm_entry("cCLmMLmM");
 }
 
 /* ID 253 is the last unicast ID: a valid handle and a valid target. */
@@ -4625,50 +4475,6 @@ void test_STS_Write16Verified_Works_From_Id_253(void) {
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write16Verified(&len_servo, STS_REG_TORQUE_LIMIT, VW_LIMIT));
     assert_vw_traffic("WR", vw_id253, STS_REG_TORQUE_LIMIT);
-}
-
-void test_STS_SetIDVerified_Accepts_Id_253(void) {
-    uint8_t ping[EXPECTED_WRITE_ACK_LEN];
-    simulate_servo_response(VW_LAST_UNICAST_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, ping);
-    const mock_step_t steps[] = { VW_ACK, {ping, EXPECTED_WRITE_ACK_LEN, STS_OK} };
-    const uint8_t ids[] = {TEST_VALID_ID, VW_LAST_UNICAST_ID};
-    use_vw_bus(steps, VW_COUNT(steps));
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetIDVerified(&len_servo, VW_LAST_UNICAST_ID));
-    assert_vw_traffic("WP", ids, STS_REG_ID);
-    TEST_ASSERT_EQUAL_UINT8(VW_LAST_UNICAST_ID, len_servo.id);
-}
-
-void test_STS_SetIDVerified_Works_From_Id_253(void) {
-    uint8_t ack[EXPECTED_WRITE_ACK_LEN];
-    simulate_servo_response(VW_LAST_UNICAST_ID, STS_STATUS_OK, NULL, PAYLOAD_LEN_NONE, ack);
-    const mock_step_t steps[] = { {ack, EXPECTED_WRITE_ACK_LEN, STS_OK}, {vw_ping_new, EXPECTED_WRITE_ACK_LEN, STS_OK} };
-    const uint8_t ids[] = {VW_LAST_UNICAST_ID, VW_NEW_ID};
-    use_vw_bus(steps, VW_COUNT(steps));
-    vw_from_id(VW_LAST_UNICAST_ID);
-
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    assert_vw_traffic("WP", ids, STS_REG_ID);
-    TEST_ASSERT_EQUAL_UINT8(VW_NEW_ID, len_servo.id);
-}
-
-/* A broadcast write to 0x05 would renumber every servo on the bus. */
-void test_STS_SetIDVerified_Rejects_Broadcast_Handle(void) {
-    use_vw_bus(NULL, 0U);
-    len_servo.id = STS_ID_BROADCAST_SYNC;
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    len_servo.id = STS_ID_BROADCAST_ASYNC;
-    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
-}
-
-void test_STS_SetIDVerified_Reports_Null_Bus(void) {
-    use_vw_bus(NULL, 0U);
-    len_servo.bus = NULL;
-
-    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
 }
 
 /* --- A servo flagging a fault still answers: a matching read-back is confirmed --- */
@@ -4781,10 +4587,10 @@ void test_STS_Write8Verified_Unreadable_Faulted_Reply_Is_Verify(void) {
 /* A transport caller error fails the same way again: reported, with no re-send. */
 void test_STS_SetTorqueEnableVerified_Caller_Error_Not_Resent(void) {
     const mock_step_t steps[] = { {NULL, 0U, STS_ERR_NULL_PTR}, {NULL, 0U, STS_ERR_NULL_PTR},
-                                  VW_ACK, VW_RB8(0U, VW_TORQUE_ON) };
+                                  VW_ACK, VW_RB8(0U, VW_TORQUE_OFF) };
     use_vw_bus(steps, VW_COUNT(steps));
 
-    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_OFF));
     assert_vw_traffic("WR", vw_id10, STS_REG_TORQUE_ENABLE);
 }
 
@@ -4804,7 +4610,7 @@ void test_STS_SetTorqueLimitVerified_Caller_Error_Not_Resent(void) {
  * ========================================================================== */
 
 #define GAP_TICKS                   2U   /* Required: 1 to 2 ms, above the 0.67 ms at which writes were still lost */
-#define GAP_MAX_TX                  8U
+#define GAP_MAX_TX                  48U
 #define GAP_SLOW_RX_MS              5U
 #define GAP_READS_PER_TICK          40000U    /* One read every 25 ns */
 #define GAP_POSITION                2048U
@@ -4813,22 +4619,33 @@ void test_STS_SetTorqueLimitVerified_Caller_Error_Not_Resent(void) {
 #define GAP_ID_B                    2U     /* Shares a byte of the ID maps with ID 1 */
 #define GAP_ID_C                    129U   /* Same low seven bits as ID 1 */
 
+/* A goal written alone: one packet. */
+static sts_result_t write_goal(sts_servo_t *servo, uint16_t position) {
+    return STS_Write16(servo, STS_REG_GOAL_POSITION, position);
+}
+
 static uint32_t gap_tx_tick[GAP_MAX_TX];    /* Last clock value the driver had read when it transmitted */
 static uint32_t gap_end_tick[GAP_MAX_TX];   /* Clock when that transaction was over */
 static uint32_t gap_rx_ms;                  /* Clock time each receive takes */
 
-/* Logs the packet. Past the scripted steps, the addressed servo sends a valid reply. */
-static sts_result_t gap_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
-    static const uint8_t zeros[STS_DATA_LEN_16BIT] = {0U, 0U};
+/* Notes when the next packet goes out. */
+static void gap_log_tx(void) {
     uint32_t i = script.tx_count;
     TEST_ASSERT_LESS_THAN_UINT32(GAP_MAX_TX, i);
     gap_tx_tick[i]  = mock_clock.last;
     gap_end_tick[i] = mock_clock.now;
+}
+
+/* Logs the packet. Past the scripted steps, the addressed servo sends a valid reply: its lock is closed, all else is 0. */
+static sts_result_t gap_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
+    const uint8_t values[STS_DATA_LEN_16BIT] = {(data[VW_IDX_ADDRESS] == EXPECTED_REG_LOCK) ? EXPECTED_LOCK_CLOSED : 0U, 0U};
+    uint32_t i = script.tx_count;
+    gap_log_tx();
 
     sts_result_t res = mock_script_tx(bus, data, len);
     if (i >= script.step_count && data[STS_IDX_ID] < STS_ID_BROADCAST_SYNC) {
         uint16_t n = (data[STS_IDX_INSTRUCTION] == VW_INST_READ) ? data[VW_IDX_VALUE] : 0U;
-        simulate_servo_response(data[STS_IDX_ID], STS_STATUS_OK, zeros, n, script.queue);
+        simulate_servo_response(data[STS_IDX_ID], STS_STATUS_OK, values, n, script.queue);
         script.queue_len = (uint16_t)(EXPECTED_WRITE_ACK_LEN + n);
     }
     return res;
@@ -4866,6 +4683,11 @@ static void assert_gap_sent(uint32_t count, const char *msg) {
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(TEST_SEED_TRANSACTIONS + count, len_bus.bus.total_transactions, msg);
 }
 
+/* The write that follows: torque on as a plain register write, one packet that starts no gap itself. */
+static sts_result_t next_write(sts_servo_t *servo) {
+    return STS_Write8(servo, STS_REG_TORQUE_ENABLE, VW_TORQUE_ON);
+}
+
 void test_STS_Bus_Init_Null_Clock(void) {
     sts_bus_t bus = {0};
     bus.port_handle = MOCK_GARBAGE_PTR_A;
@@ -4894,9 +4716,9 @@ void test_STS_Bus_Without_Clock_Is_Rejected(void) {
 void test_STS_Gap_Back_To_Back_Writes_Are_Spaced(void) {
     use_gap_bus();
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetAcceleration(&len_servo, 50U));
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION + 1U));
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION + 1U));
+    TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&len_servo));
 
     assert_gap_sent(4U, "each write goes out once");
     TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
@@ -4910,9 +4732,9 @@ void test_STS_Gap_One_Tick_Is_Not_Enough(void) {
     stop_clock();
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
     mock_clock.now += GAP_TICKS - 1U;
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, write_goal(&len_servo, GAP_POSITION));
     mock_clock.now += 1U;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     assert_gap_sent(2U, "sent once the gap is over");
 }
 
@@ -4929,8 +4751,8 @@ void test_STS_Gap_Not_Shortened_By_A_Tick_While_It_Starts(void) {
         TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(moved[i], GAP_SPEED, STS_DIR_CCW));
         stop_clock();
         mock_clock.now = gap_end_tick[1] + GAP_TICKS - 1U;
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&earlier, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&len_servo));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&earlier));
     }
 }
 
@@ -4951,7 +4773,7 @@ void test_STS_Gap_Kept_On_A_Fast_Processor(void) {
         stop_clock();
         len_bus.bus.get_tick_ms = gap_fast_processor_clock;
         TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, torque[i]));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write8(&len_servo, STS_REG_TORQUE_ENABLE, torque[i]));
         TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
     }
 }
@@ -4960,7 +4782,7 @@ void test_STS_Gap_Kept_On_A_Fast_Processor(void) {
 void test_STS_Gap_Counts_From_The_End_Of_The_Earlier_Write(void) {
     use_gap_bus();
     gap_rx_ms = GAP_SLOW_RX_MS;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
     TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
 }
@@ -4978,7 +4800,6 @@ void test_STS_Gap_Starts_Only_After_A_Motion_Register(void) {
         { STS_REG_TORQUE_ENABLE, 1U, STS_OK,        "torque enable" },
         { STS_REG_TORQUE_LIMIT,  2U, STS_OK,        "torque limit" },
         { STS_REG_OPERATION_MODE, 1U, STS_OK,       "mode" },
-        { STS_REG_LOCK,          1U, STS_OK,        "EEPROM lock" },
     };
     for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
         use_gap_bus();
@@ -4986,7 +4807,7 @@ void test_STS_Gap_Starts_Only_After_A_Motion_Register(void) {
         sts_result_t first = (cases[i].bytes == 1U) ? STS_Write8(&len_servo, cases[i].reg, 0xFFU)
                                                     : STS_Write16(&len_servo, cases[i].reg, 0xFFFFU);
         TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, first, cases[i].msg);
-        TEST_ASSERT_EQUAL_INT_MESSAGE(cases[i].next, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON), cases[i].msg);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(cases[i].next, next_write(&len_servo), cases[i].msg);
     }
 }
 
@@ -4994,7 +4815,7 @@ void test_STS_Gap_Starts_Only_After_A_Motion_Register(void) {
 static void check_gap_after(mock_step_t step, sts_result_t result, const char *msg) {
     script.steps      = &step;
     script.step_count = 1U;
-    TEST_ASSERT_EQUAL_INT_MESSAGE(result, STS_SetTargetPosition(&len_servo, GAP_POSITION), msg);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(result, write_goal(&len_servo, GAP_POSITION), msg);
     TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW), msg);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1], msg);
 }
@@ -5016,10 +4837,10 @@ void test_STS_Gap_Holds_Back_Only_The_Same_Servo(void) {
         use_gap_bus();
         stop_clock();
         sts_servo_t moved = gap_servo(ids[m]);
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&moved, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&moved, GAP_POSITION));
         for (size_t o = 0U; o < sizeof(ids); o++) {
             sts_servo_t other = gap_servo(ids[o]);
-            TEST_ASSERT_EQUAL_INT((o == m) ? STS_ERR_CLOCK : STS_OK, STS_SetTorqueEnable(&other, VW_TORQUE_ON));
+            TEST_ASSERT_EQUAL_INT((o == m) ? STS_ERR_CLOCK : STS_OK, next_write(&other));
         }
     }
 }
@@ -5033,15 +4854,15 @@ void test_STS_Gap_Runs_From_The_Servos_Own_Write(void) {
         use_gap_bus();
         stop_clock();
         mock_clock.now = starts[i];
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&a, GAP_POSITION));
         mock_clock.now += GAP_TICKS - 1U;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&b, GAP_POSITION));
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&b, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&a));
         mock_clock.now += 1U;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&b, VW_TORQUE_ON));
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&a));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&b));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&a, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&a));
     }
 }
 
@@ -5056,17 +4877,17 @@ void test_STS_Gap_Three_Servos_Any_Ticks_Apart(void) {
         stop_clock();
         for (size_t i = 0U; i < 3U; i++) {
             sts_servo_t servo = gap_servo(ids[i]);
-            TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&servo, GAP_POSITION));
+            TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&servo, GAP_POSITION));
             moved_at[i] = mock_clock.now;
             mock_clock.now += pause[i];
         }
         for (size_t i = 0U; i < 3U; i++) {
             sts_servo_t servo = gap_servo(ids[i]);
             sts_result_t expected = (mock_clock.now - moved_at[i] < GAP_TICKS) ? STS_ERR_CLOCK : STS_OK;
-            TEST_ASSERT_EQUAL_INT(expected, STS_SetTorqueEnable(&servo, VW_TORQUE_ON));
+            TEST_ASSERT_EQUAL_INT(expected, next_write(&servo));
         }
         sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
-        TEST_ASSERT_EQUAL_INT((pause[2] < GAP_TICKS) ? STS_ERR_CLOCK : STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT((pause[2] < GAP_TICKS) ? STS_ERR_CLOCK : STS_OK, next_write(&all));
     }
 }
 
@@ -5079,14 +4900,14 @@ void test_STS_Gap_Ignores_An_Old_Motion_Write(void) {
     for (size_t i = 0U; i < sizeof(idle_ms) / sizeof(idle_ms[0]); i++) {
         use_gap_bus();
         stop_clock();
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&a, GAP_POSITION));
         mock_clock.now += 1U;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&b, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&b, GAP_POSITION));
         mock_clock.now += idle_ms[i];
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&c, GAP_POSITION));
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&a, VW_TORQUE_ON));
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&b, VW_TORQUE_ON));
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&c, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&c, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&a));
+        TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&b));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&c));
     }
 }
 
@@ -5094,10 +4915,10 @@ void test_STS_Gap_Ignores_An_Old_Motion_Write(void) {
 void test_STS_Gap_Shared_By_Handles_With_One_Id(void) {
     use_gap_bus();
     stop_clock();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     sts_servo_t second = {0};
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_Servo_Init(&second, &len_bus.bus, TEST_VALID_ID));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&second, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&second));
 }
 
 /* A broadcast reaches every servo, so it starts every servo's gap and waits for any of them. From clock 0, which an
@@ -5109,25 +4930,25 @@ void test_STS_Gap_Broadcast_Counts_For_Every_Servo(void) {
     sts_servo_t all   = gap_servo(STS_ID_BROADCAST_SYNC);
     sts_servo_t first = gap_servo(TEST_MIN_ID);
     sts_servo_t last  = gap_servo(TEST_MAX_ID);
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&all));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&all, GAP_SPEED, STS_DIR_CCW));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPosition(&all, GAP_POSITION));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&first, VW_TORQUE_ON));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&last, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, write_goal(&all, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&first));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&last));
     mock_clock.now += GAP_TICKS;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&first, VW_TORQUE_ON));
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&last, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&first));
+    TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&last));
 
     sts_servo_t *const moved[] = {&first, &last};
     for (size_t i = 0U; i < 2U; i++) {
         use_gap_bus();
         stop_clock();
         mock_clock.now = 0U;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(moved[i], GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(moved[i], GAP_POSITION));
         mock_clock.now += GAP_TICKS - 1U;
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&all));
         mock_clock.now += 1U;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&all));
     }
 }
 
@@ -5137,7 +4958,7 @@ void test_STS_Gap_Broadcast_Holds_Back_Every_Id(void) {
         sts_servo_t one = gap_servo((uint8_t)id);
         use_gap_bus();
         TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&all, GAP_SPEED, STS_DIR_CCW));
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&one, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&one));
         TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
     }
 }
@@ -5152,13 +4973,13 @@ void test_STS_Gap_Broadcast_Waits_For_The_Last_Motion_Write(void) {
         use_gap_bus();
         stop_clock();
         mock_clock.now = starts[i];
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&a, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&a, GAP_POSITION));
         mock_clock.now += GAP_TICKS - 1U;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&b, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&b, GAP_POSITION));
         mock_clock.now += GAP_TICKS - 1U;
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&all));
         mock_clock.now += 1U;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&all, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&all));
     }
 }
 
@@ -5168,7 +4989,7 @@ void test_STS_Gap_Does_Not_Apply_To_Reads(void) {
     stop_clock();
     uint16_t position = 0U;
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_GetPresentPosition(&len_servo, &position));
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_GetPresentPosition(&len_servo, &position));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_servo_ping(&len_servo));
     assert_gap_sent(4U, "reads are not held back");
@@ -5180,10 +5001,10 @@ void test_STS_Gap_Does_Not_Apply_To_Reads(void) {
     stop_clock();
     script.steps      = steps;
     script.step_count = 3U;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_servo_ping(&len_servo));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CHECKSUM, STS_servo_ping(&len_servo));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&len_servo));
     assert_gap_sent(3U, "a ping that fails does not end the gap");
 }
 
@@ -5193,17 +5014,17 @@ void test_STS_Gap_Survives_Clock_Wrap(void) {
         use_gap_bus();
         stop_clock();
         mock_clock.now = UINT32_MAX - before;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
-        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, next_write(&len_servo));
         mock_clock.now += GAP_TICKS;
-        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&len_servo));
     }
 }
 
 /* A machine left powered for more than 2^31 ms (25 days) between two writes. */
 void test_STS_Gap_Is_Over_After_A_Long_Idle_Time(void) {
     use_gap_bus();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     mock_clock.now += 0x90000000U;
     stop_clock();
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
@@ -5216,13 +5037,13 @@ void test_STS_Gap_Stopped_Clock_Refuses_The_Write(void) {
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
 
     uint32_t reads = mock_clock.reads;
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_UINT32(STS_CLOCK_MAX_POLLS, mock_clock.reads - reads);
     assert_gap_sent(1U, "the refused write is neither sent nor counted");
     TEST_ASSERT_EQUAL_UINT32(TEST_SEED_HARD_FAILURES, len_bus.bus.hard_failures);
 
     mock_clock.step = 1U;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     assert_gap_sent(2U, "sent once the clock runs");
 }
 
@@ -5230,18 +5051,17 @@ void test_STS_Gap_Stopped_Clock_Refuses_The_Write(void) {
 void test_STS_Gap_Stopped_Clock_Still_Sends_Torque_Off(void) {
     use_gap_bus();
     stop_clock();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetAcceleration(&len_servo, 0U));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetPWM(&len_servo, 0U, STS_DIR_CCW));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingMode(&len_servo, STS_MODE_POSITION));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetEEPROMLock(&len_servo, EEPROM_LOCK));
-    assert_gap_sent(1U, "only the goal so far");
+    assert_gap_sent(3U, "only the goal, the mode read of the torque on and the lock read of the mode change");
 
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_OFF));
-    assert_gap_sent(2U, "torque off is sent and counted");
-    TEST_ASSERT_EQUAL_HEX8(EXPECTED_REG_TORQUE_ENABLE, script.tx_log[1][VW_IDX_ADDRESS]);
-    TEST_ASSERT_EQUAL_HEX8(VW_TORQUE_OFF, script.tx_log[1][VW_IDX_VALUE]);
+    assert_gap_sent(4U, "torque off is sent and counted");
+    TEST_ASSERT_EQUAL_HEX8(EXPECTED_REG_TORQUE_ENABLE, script.tx_log[3][VW_IDX_ADDRESS]);
+    TEST_ASSERT_EQUAL_HEX8(VW_TORQUE_OFF, script.tx_log[3][VW_IDX_VALUE]);
 
     /* The goal's gap is still due. */
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
@@ -5258,7 +5078,7 @@ void test_STS_Gap_Stopped_Clock_Torque_Off_Reports_A_Lost_Reply(void) {
     stop_clock();
     script.steps      = steps;
     script.step_count = 2U;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetTorqueEnable(&len_servo, VW_TORQUE_OFF));
     assert_gap_sent(2U, "torque off is sent");
 }
@@ -5267,7 +5087,7 @@ void test_STS_Gap_Stopped_Clock_Torque_Off_Reports_A_Lost_Reply(void) {
 void test_STS_Gap_Torque_Off_Inside_A_16_Bit_Write(void) {
     use_gap_bus();
     stop_clock();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write16(&len_servo, STS_REG_TORQUE_ENABLE, 0x0001U));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write16(&len_servo, STS_REG_TORQUE_ENABLE - 1U, 0x0100U));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_Write16(&len_servo, STS_REG_TORQUE_ENABLE, 0x3200U));
@@ -5287,25 +5107,26 @@ void test_STS_Gap_Torque_Off_Waits_While_The_Clock_Runs(void) {
     }
 }
 
-/* Entering PWM mode writes 0 to 0x2C, a motion register, and then the mode. */
+/* Entering PWM mode writes 0 to 0x2C, a motion register, reads the lock and then writes the mode. */
 void test_STS_Gap_Between_PWM_Clear_And_Mode(void) {
     use_gap_bus();
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
-    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[1]);
+    assert_gap_sent(3U, "clear, lock read, mode");
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[2]);
 
     use_gap_bus();
     stop_clock();
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
-    assert_gap_sent(1U, "the clear is sent, the mode is not");
+    assert_gap_sent(2U, "the clear and the lock read are sent, the mode is not");
 
     use_gap_bus();
     stop_clock();
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
-    assert_gap_sent(2U, "the clear and its read-back are sent, the mode is not");
+    assert_gap_sent(3U, "the clear, its read-back and the lock read are sent, the mode is not");
 
     use_gap_bus();
     stop_clock();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     uint32_t reads = mock_clock.reads;
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingMode(&len_servo, STS_MODE_PWM));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetOperatingModeVerified(&len_servo, STS_MODE_PWM));
@@ -5317,33 +5138,1196 @@ void test_STS_Gap_Between_PWM_Clear_And_Mode(void) {
 void test_STS_Gap_Verified_Writes_Report_The_Stopped_Clock(void) {
     use_gap_bus();
     stop_clock();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     uint32_t reads = mock_clock.reads;
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write8Verified(&len_servo, STS_REG_ACCELERATION, 0U));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_Write16Verified(&len_servo, STS_REG_GOAL_SPEED, 0U));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTorqueLimitVerified(&len_servo, 0U));
     TEST_ASSERT_EQUAL_UINT32(4U * STS_CLOCK_MAX_POLLS, mock_clock.reads - reads);
-    assert_gap_sent(1U, "no write and no read-back");
-}
-
-/* Another servo may already own the new ID: a ping there must not confirm a change that was never sent. */
-void test_STS_Gap_Refused_Id_Change_Keeps_The_Handle(void) {
-    use_gap_bus();
-    stop_clock();
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetIDVerified(&len_servo, VW_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
-    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetID(&len_servo, VW_NEW_ID));
-    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
-    assert_gap_sent(1U, "no ID write and no ping");
+    assert_gap_sent(2U, "the mode read of the torque on, but no write and no read-back");
 }
 
 /* A clock pointer lost after init is handled like a stopped clock, not called. */
 void test_STS_Gap_Missing_Clock_Refuses_The_Write(void) {
     use_gap_bus();
     len_bus.bus.get_tick_ms = NULL;
-    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetPosition(&len_servo, GAP_POSITION));
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
     TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
     TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_OFF));
+}
+
+/* ==========================================================================
+ * TORQUE ON
+ * In speed and PWM mode the goal outlives torque off, and torque on starts the motor with it. The driver therefore
+ * reads the mode and sets that goal to 0 before it turns torque on.
+ * ========================================================================== */
+
+#define TON_OLD_SPEED               500U
+#define TON_OLD_PWM                 300U
+#define TON_MAX_PACKETS             GAP_MAX_TX
+
+typedef sts_result_t (*ton_call_t)(sts_servo_t *servo, uint32_t enable);
+static const ton_call_t ton_plain    = STS_SetTorqueEnable;
+static const ton_call_t ton_verified = STS_SetTorqueEnableVerified;
+
+#define SIM_SETTINGS_LAST           0x27U
+#define SIM_SAVE_MS                 400U   /* The longest erase that the data sheet of the servo's processor allows */
+
+/* A servo as measured on the bench: goals outlive torque off, a goal write of the active mode turns torque on, and in
+ * speed and PWM mode torque on turns the motor unless the goal is 0. A setting is used at once. With the lock open the
+ * servo also saves it, unless that value is saved already, and answers when that is done. A packet can go wrong. */
+static struct {
+    uint8_t     reg[EXPECTED_REG_LOCK + 1U];
+    uint8_t     saved[EXPECTED_REG_LOCK + 1U];   /* Settings in use again after a power-up */
+    uint32_t    saves;
+    uint32_t    answer_ms;     /* Until the servo answers this packet */
+    uint32_t    busy_until;    /* Clock when the save is over */
+    uint8_t     other_id;      /* Another servo, which answers a ping; ID 10 for none */
+    uint8_t     status;        /* Status byte of every reply */
+    uint8_t     started;       /* 1 once a write has started the motor */
+    uint32_t    bad_at;        /* First packet that goes wrong, counted from 1; 0 = none */
+    uint32_t    bad_more;      /* How many packets after that one go wrong too */
+    rt_class_t  bad_class;     /* How the driver misses the reply. RT_CLASS_COUNT: it gets this instead: */
+    mock_step_t bad;
+    uint8_t     bad_arrives;   /* 1 = the servo got the packet all the same */
+    uint8_t     bad_restarts;  /* 1 = its supply fails then: it starts again with what it has saved */
+} sim;
+
+static uint32_t sim_limit_ms[GAP_MAX_TX];   /* Time the driver allowed for each reply */
+
+static uint16_t sim_get16(uint8_t reg) {
+    return (uint16_t)(sim.reg[reg] | ((uint16_t)sim.reg[reg + 1U] << 8U));
+}
+
+static void sim_set16(uint8_t reg, uint16_t value) {
+    sim.reg[reg]      = (uint8_t)(value & 0xFFU);
+    sim.reg[reg + 1U] = (uint8_t)(value >> 8U);
+}
+
+/* The register that turns the motor in the servo's mode; the goal position in position and step mode. */
+static uint8_t sim_goal_reg(void) {
+    uint8_t mode = sim.reg[EXPECTED_REG_OPERATION_MODE];
+    return (mode == STS_MODE_SPEED) ? EXPECTED_REG_GOAL_SPEED : (mode == STS_MODE_PWM) ? EXPECTED_REG_GOAL_PWM : EXPECTED_REG_GOAL_POSITION;
+}
+
+static void sim_write(uint8_t reg, const uint8_t *data, uint16_t len) {
+    uint8_t goal = sim_goal_reg();
+    memcpy(&sim.reg[reg], data, len);
+    if (reg <= SIM_SETTINGS_LAST && sim.reg[EXPECTED_REG_LOCK] == EXPECTED_LOCK_OPEN && memcmp(&sim.saved[reg], data, len) != 0) {
+        memcpy(&sim.saved[reg], data, len);
+        sim.saves++;
+        sim.answer_ms  = SIM_SAVE_MS;
+        sim.busy_until = mock_clock.now + SIM_SAVE_MS;
+    }
+    if (reg <= goal && goal < reg + len) {
+        sim.reg[EXPECTED_REG_TORQUE_ENABLE] = STS_TORQUE_ENABLE;
+    }
+    if (goal != EXPECTED_REG_GOAL_POSITION && sim_get16(goal) != 0U && sim.reg[EXPECTED_REG_TORQUE_ENABLE] != 0U) {
+        sim.started = 1U;
+    }
+}
+
+static void sim_restart(void) {
+    memcpy(sim.reg, sim.saved, SIM_SETTINGS_LAST + 1U);
+    sim.reg[EXPECTED_REG_TORQUE_ENABLE] = STS_TORQUE_DISABLE;
+    sim.reg[EXPECTED_REG_LOCK]          = EXPECTED_LOCK_CLOSED;
+    sim.busy_until = 0U;
+}
+
+/* What the driver gets instead of the reply in script.queue, which sim.bad_class spoils. */
+static sts_result_t sim_bad_reply(void) {
+    if (sim.bad_class != RT_CLASS_COUNT) {
+        script.rx_fail_call = 0U;
+        sim.bad = rt_failing_step(sim.bad_class, script.queue, script.queue_len);
+        script.rx_fail_call += (script.rx_fail_call != 0U) ? script.rx_count : 0U;
+    }
+    if (sim.bad.reply != NULL) {
+        memcpy(script.queue, sim.bad.reply, sim.bad.reply_len);
+    }
+    script.queue_len = sim.bad.reply_len;
+    if (sim.bad_restarts != 0U) {
+        sim_restart();
+    }
+    return sim.bad.tx_result;
+}
+
+static sts_result_t sim_tx(sts_bus_t *bus, const uint8_t *data, uint16_t len) {
+    const uint8_t  id     = data[STS_IDX_ID];
+    const uint8_t  inst   = data[STS_IDX_INSTRUCTION];
+    const uint8_t  own_id = sim.reg[EXPECTED_REG_ID];
+    const uint8_t  reg    = (inst == EXPECTED_INST_PING) ? 0U : data[VW_IDX_ADDRESS];
+    const uint16_t sent   = (inst == EXPECTED_INST_WRITE) ? (uint16_t)(len - VW_IDX_VALUE - 1U) : 0U;
+    const uint16_t wanted = (inst == VW_INST_READ) ? data[VW_IDX_VALUE] : 0U;
+    gap_log_tx();
+    TEST_ASSERT_EQUAL_INT(STS_OK, mock_script_tx(bus, data, len));
+    TEST_ASSERT_LESS_OR_EQUAL_size_t(sizeof(sim.reg), (size_t)reg + sent + wanted);
+    TEST_ASSERT_TRUE_MESSAGE(mock_clock.step == 0U || mock_clock.now >= sim.busy_until, "a packet during a save");
+
+    const uint8_t is_bad = (sim.bad_at != 0U && script.tx_count >= sim.bad_at && script.tx_count - sim.bad_at <= sim.bad_more) ? 1U : 0U;
+    sim.answer_ms = 0U;
+    if (sent != 0U && (id == own_id || id == STS_ID_BROADCAST_SYNC) && (is_bad == 0U || sim.bad_arrives != 0U)) {
+        sim_write(reg, &data[VW_IDX_VALUE], sent);
+    }
+    simulate_servo_response(id, sim.status, &sim.reg[reg], wanted, script.queue);
+    script.queue_len = (uint16_t)(EXPECTED_WRITE_ACK_LEN + wanted);
+    if (is_bad != 0U) {
+        return sim_bad_reply();
+    }
+    if (id != own_id && (id != sim.other_id || inst != EXPECTED_INST_PING)) {
+        script.queue_len = 0U;
+    }
+    return STS_OK;
+}
+
+/* A save is answered once it is over, and waiting for a missing reply takes the whole limit. */
+static sts_result_t sim_rx(sts_bus_t *bus, uint8_t *data, uint16_t len, uint32_t timeout_ms) {
+    const uint32_t i = script.tx_count - 1U;
+    sts_result_t res = STS_ERR_TIMEOUT;
+    sim_limit_ms[i] = timeout_ms;
+    if (sim.answer_ms <= timeout_ms) {
+        res = gap_rx(bus, data, len, timeout_ms);
+    }
+    if (mock_clock.step != 0U) {
+        mock_clock.now += (res == STS_OK) ? sim.answer_ms : (res == STS_ERR_TIMEOUT) ? timeout_ms : 0U;
+    }
+    sim.answer_ms   = 0U;
+    gap_end_tick[i] = mock_clock.now;
+    return res;
+}
+
+/* ID 10 in the given mode with torque off, the lock closed and a goal left over in each register; no read retries. */
+static void use_sim_bus(uint8_t mode) {
+    use_gap_bus();
+    len_bus.bus.transmit = sim_tx;
+    len_bus.bus.receive  = sim_rx;
+    memset(&sim, 0, sizeof(sim));
+    memset(sim_limit_ms, 0, sizeof(sim_limit_ms));
+    sim.bad_class = RT_CLASS_COUNT;
+    sim.other_id  = TEST_VALID_ID;
+    sim.reg[EXPECTED_REG_ID]             = TEST_VALID_ID;
+    sim.reg[EXPECTED_REG_OPERATION_MODE] = mode;
+    sim.reg[EXPECTED_REG_LOCK]           = EXPECTED_LOCK_CLOSED;
+    memcpy(sim.saved, sim.reg, SIM_SETTINGS_LAST + 1U);
+    sim_set16(EXPECTED_REG_GOAL_SPEED, TON_OLD_SPEED);
+    sim_set16(EXPECTED_REG_GOAL_PWM, TON_OLD_PWM);
+}
+
+/* Packet nr fails as class c says. */
+static void sim_fail_at(uint32_t nr, rt_class_t c) {
+    sim.bad_at    = nr;
+    sim.bad_class = c;
+}
+
+/* Packet i as a letter. Lower case writes: s 0 to goal speed, p 0 to goal PWM, t 1 to torque enable, m a move (0x29 to
+ * 0x2F), c and o the lock closed and open, i VW_NEW_ID, v any other setting. Upper case reads the same registers, with L for
+ * the lock, and M reads the mode. n is a ping and '?' any other packet. */
+static char packet_letter(uint32_t i) {
+    static const struct { char key; uint8_t len; uint8_t body[4]; } known[] = {
+        { 'M', 3U, { VW_INST_READ, EXPECTED_REG_OPERATION_MODE, 1U } },
+        { 's', 4U, { EXPECTED_INST_WRITE, EXPECTED_REG_GOAL_SPEED, 0U, 0U } },
+        { 'S', 3U, { VW_INST_READ, EXPECTED_REG_GOAL_SPEED, 2U } },
+        { 'p', 4U, { EXPECTED_INST_WRITE, EXPECTED_REG_GOAL_PWM, 0U, 0U } },
+        { 'P', 3U, { VW_INST_READ, EXPECTED_REG_GOAL_PWM, 2U } },
+        { 't', 3U, { EXPECTED_INST_WRITE, EXPECTED_REG_TORQUE_ENABLE, 1U } },
+        { 'T', 3U, { VW_INST_READ, EXPECTED_REG_TORQUE_ENABLE, 1U } },
+        { 'c', 3U, { EXPECTED_INST_WRITE, EXPECTED_REG_LOCK, EXPECTED_LOCK_CLOSED } },
+        { 'o', 3U, { EXPECTED_INST_WRITE, EXPECTED_REG_LOCK, EXPECTED_LOCK_OPEN } },
+        { 'L', 3U, { VW_INST_READ, EXPECTED_REG_LOCK, 1U } },
+        { 'i', 3U, { EXPECTED_INST_WRITE, EXPECTED_REG_ID, VW_NEW_ID } },
+        { 'I', 3U, { VW_INST_READ, EXPECTED_REG_ID, 1U } },
+        { 'n', 1U, { EXPECTED_INST_PING } },
+    };
+    const uint8_t *body = &script.tx_log[i][STS_IDX_INSTRUCTION];
+    const uint16_t len  = (uint16_t)(script.tx_log_len[i] - STS_IDX_INSTRUCTION - 1U);
+    for (size_t k = 0U; k < sizeof(known) / sizeof(known[0]); k++) {
+        if (len == known[k].len && memcmp(body, known[k].body, len) == 0) {
+            return known[k].key;
+        }
+    }
+    if (body[0] == EXPECTED_INST_WRITE && body[1] == EXPECTED_REG_ACCELERATION && script.tx_log_len[i] == EXPECTED_MOVE_PACKET_LEN) {
+        return 'm';
+    }
+    if (body[1] > EXPECTED_REG_ID && body[1] <= SIM_SETTINGS_LAST) {
+        return (body[0] == EXPECTED_INST_WRITE) ? 'v' : 'V';
+    }
+    return '?';
+}
+
+/* The packets sent, and the ID each went to: 0 for ID 10, 1 for VW_NEW_ID, a for all servos. */
+static void assert_packets_to(const char *expected, const char *ids, const char *msg) {
+    char sent[GAP_MAX_TX + 1U] = {0};
+    char to[GAP_MAX_TX + 1U]   = {0};
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32_MESSAGE(GAP_MAX_TX, script.tx_count, msg);
+    for (uint32_t i = 0U; i < script.tx_count; i++) {
+        const uint8_t id = script.tx_log[i][STS_IDX_ID];
+        sent[i] = packet_letter(i);
+        to[i]   = (id == TEST_VALID_ID) ? '0' : (id == VW_NEW_ID) ? '1' : (id == STS_ID_BROADCAST_SYNC) ? 'a' : '?';
+    }
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(expected, sent, msg);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(ids, to, msg);
+}
+
+/* The packets sent, all to ID 10. */
+static void assert_packets(const char *expected, const char *msg) {
+    char ids[GAP_MAX_TX + 1U] = {0};
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32_MESSAGE(GAP_MAX_TX, script.tx_count, msg);
+    memset(ids, '0', script.tx_count);
+    assert_packets_to(expected, ids, msg);
+}
+
+/* Speed and PWM mode: the old goal goes to 0 first, also with torque on already. Position and step mode: no extra write,
+ * so the speed limit in the goal speed register stays. */
+void test_STS_Torque_On_Leaves_The_Motor_At_Rest(void) {
+    const struct { uint8_t mode; const char *plain; const char *verified; uint16_t speed; uint16_t pwm; } cases[] = {
+        { STS_MODE_POSITION, "Mt",  "MtT",   TON_OLD_SPEED, TON_OLD_PWM },
+        { STS_MODE_SPEED,    "Mst", "MsStT", 0U,            TON_OLD_PWM },
+        { STS_MODE_PWM,      "Mpt", "MpPtT", TON_OLD_SPEED, 0U },
+        { STS_MODE_STEP,     "Mt",  "MtT",   TON_OLD_SPEED, TON_OLD_PWM },
+    };
+    for (size_t i = 0U; i < 4U * (sizeof(cases) / sizeof(cases[0])); i++) {
+        uint8_t verified = (uint8_t)(i % 2U);
+        const char *packets = (verified != 0U) ? cases[i / 4U].verified : cases[i / 4U].plain;
+        use_sim_bus(cases[i / 4U].mode);
+        sim.reg[EXPECTED_REG_TORQUE_ENABLE] = (uint8_t)((i / 2U) % 2U);
+
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, ((verified != 0U) ? ton_verified : ton_plain)(&len_servo, VW_TORQUE_ON), packets);
+        assert_packets(packets, packets);
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0U, sim.started, packets);
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(STS_TORQUE_ENABLE, sim.reg[EXPECTED_REG_TORQUE_ENABLE], packets);
+        TEST_ASSERT_EQUAL_UINT16_MESSAGE(cases[i / 4U].speed, sim_get16(EXPECTED_REG_GOAL_SPEED), packets);
+        TEST_ASSERT_EQUAL_UINT16_MESSAGE(cases[i / 4U].pwm, sim_get16(EXPECTED_REG_GOAL_PWM), packets);
+    }
+}
+
+/* Without the mode there is no telling whether the motor would start: the error is returned and nothing is written. */
+void test_STS_Torque_On_Not_Sent_Without_The_Mode(void) {
+    for (uint32_t c = 0U; c < RT_CLASS_COUNT; c++) {
+        use_sim_bus(STS_MODE_SPEED);
+        sim_fail_at(1U, (rt_class_t)c);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(rt_classes[c].code, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON), rt_classes[c].name);
+        assert_packets("M", rt_classes[c].name);
+
+        use_sim_bus(STS_MODE_SPEED);
+        sim_fail_at(1U, (rt_class_t)c);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON), rt_classes[c].name);
+        assert_packets("MMsStT", rt_classes[c].name);
+    }
+
+    const uint8_t unknown[] = {STS_MODE_STEP + 1U, 0xFFU};
+    for (size_t i = 0U; i < sizeof(unknown); i++) {
+        use_sim_bus(unknown[i]);
+        TEST_ASSERT_EQUAL_INT(STS_ERR_MODE, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_MODE, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+        assert_packets("MMM", "a mode this driver does not know");
+    }
+}
+
+/* A write is sent once. If the 0 fails, torque on is not sent at all. */
+void test_STS_Torque_On_Failed_Write_Not_Repeated(void) {
+    const struct { uint8_t mode; uint32_t bad_at; const char *packets; } cases[] = {
+        { STS_MODE_SPEED, 2U, "Ms" }, { STS_MODE_PWM, 2U, "Mp" }, { STS_MODE_SPEED, 3U, "Mst" }, { STS_MODE_POSITION, 2U, "Mt" },
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (uint32_t c = 0U; c < RT_CLASS_COUNT; c++) {
+            use_sim_bus(cases[i].mode);
+            sim_fail_at(cases[i].bad_at, (rt_class_t)c);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(rt_classes[c].code, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON), rt_classes[c].name);
+            assert_packets(cases[i].packets, rt_classes[c].name);
+        }
+    }
+}
+
+/* A fault flag is no failure: the servo answered, with the mode as well, and it got the write. */
+void test_STS_Torque_On_When_Servo_Flags_Fault(void) {
+    use_sim_bus(STS_MODE_SPEED);
+    sim.status = STS_BIT_ERR_OVERHEAT;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    assert_packets("Mst", "plain");
+
+    use_sim_bus(STS_MODE_PWM);
+    sim.status = STS_BIT_ERR_OVERHEAT;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    assert_packets("MpPtT", "verified, confirmed and so not repeated");
+
+    /* The flag is on the 0 only: the result is the torque write's own. */
+    use_sim_bus(STS_MODE_SPEED);
+    sim.bad_at      = 2U;
+    sim.bad         = (mock_step_t){rt_ack_hw, EXPECTED_WRITE_ACK_LEN, STS_OK};
+    sim.bad_arrives = 1U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    assert_packets("Mst", "flag on the 0 only");
+}
+
+/* A flagged reply behind a noise byte carries no readable mode: STS_ERR_HARDWARE would read as "torque is on". */
+void test_STS_Torque_On_Unreadable_Faulted_Mode_Is_Malformed(void) {
+    uint8_t frame[EXPECTED_READ8_ACK_LEN] = {0};   /* noise byte, then a short status packet from ID 3 */
+    simulate_servo_response(VW_NOISE_ID, STS_BIT_ERR_OVERHEAT, NULL, PAYLOAD_LEN_NONE, &frame[1]);
+    const mock_step_t steps[] = { {frame, EXPECTED_READ8_ACK_LEN, STS_OK}, {frame, EXPECTED_READ8_ACK_LEN, STS_OK},
+                                  {frame, EXPECTED_READ8_ACK_LEN, STS_OK} };
+    const uint8_t ids[] = {VW_NOISE_ID, VW_NOISE_ID, VW_NOISE_ID};
+    use_vw_bus(steps, VW_COUNT(steps));
+    vw_from_id(VW_NOISE_ID);
+
+    TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_MALFORMED, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    assert_vw_traffic("RRR", ids, STS_REG_OPERATION_MODE);
+}
+
+/* No servo answers a broadcast, so nobody's mode is known. Torque off by broadcast still goes out. */
+void test_STS_Torque_On_Refuses_Broadcast(void) {
+    const uint8_t ids[] = {STS_ID_BROADCAST_SYNC, STS_ID_BROADCAST_ASYNC};
+    use_vw_bus(NULL, 0U);
+    for (size_t i = 0U; i < sizeof(ids); i++) {
+        len_servo.id = ids[i];
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    }
+    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+
+    len_servo.id = STS_ID_BROADCAST_SYNC;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_OFF));
+    assert_vw_traffic("W", ids, STS_REG_TORQUE_ENABLE);
+}
+
+/* The verified form repeats everything once, from the mode on: the servo may have restarted in another mode. */
+void test_STS_Torque_On_Verified_Repeats_From_The_Mode(void) {
+    const mock_step_t other_mode[] = { VW_RB8(0U, STS_MODE_SPEED), VW_ACK, VW_RB16(0U, 0U), VW_ACK, VW_RB8(1U, VW_TORQUE_OFF),
+                                       VW_RB8(2U, STS_MODE_PWM), VW_ACK, VW_RB16(1U, 0U), VW_ACK, VW_RB8(3U, VW_TORQUE_ON) };
+    use_vw_bus(other_mode, VW_COUNT(other_mode));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    assert_packets("MsStTMpPtT", "came back in PWM mode");
+
+    const mock_step_t stays_off[] = { VW_RB8(0U, STS_MODE_SPEED), VW_ACK, VW_RB16(0U, 0U), VW_ACK, VW_RB8(1U, VW_TORQUE_OFF),
+                                      VW_RB8(0U, STS_MODE_SPEED), VW_ACK, VW_RB16(0U, 0U), VW_ACK, VW_RB8(1U, VW_TORQUE_OFF) };
+    use_vw_bus(stays_off, VW_COUNT(stays_off));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    assert_packets("MsStTMsStT", "one repeat, then final");
+
+    const mock_step_t goal_stays[] = { VW_RB8(0U, STS_MODE_SPEED), VW_ACK, VW_RB16(0U, TON_OLD_SPEED),
+                                       VW_RB8(0U, STS_MODE_SPEED), VW_ACK, VW_RB16(0U, TON_OLD_SPEED) };
+    use_vw_bus(goal_stays, VW_COUNT(goal_stays));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    assert_packets("MsSMsS", "0 not confirmed: torque on not sent");
+
+    const mock_step_t no_read_back[] = { VW_RB8(0U, STS_MODE_SPEED), VW_LOST, VW_LOST, VW_LOST, VW_LOST,
+                                         VW_RB8(0U, STS_MODE_SPEED), VW_LOST, VW_LOST, VW_LOST, VW_LOST };
+    use_vw_bus(no_read_back, VW_COUNT(no_read_back));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    assert_packets("MsSSSMsSSS", "no answer about the 0: torque on not sent");
+
+    const mock_step_t no_answer_on[] = { VW_RB8(0U, STS_MODE_POSITION), VW_ACK, VW_LOST, VW_LOST, VW_LOST,
+                                         VW_RB8(0U, STS_MODE_POSITION), VW_ACK, VW_LOST, VW_LOST, VW_LOST };
+    use_vw_bus(no_answer_on, VW_COUNT(no_answer_on));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, STS_SetTorqueEnableVerified(&len_servo, VW_TORQUE_ON));
+    assert_packets("MtTTTMtTTT", "no answer about torque: repeated once, not reported as on");
+}
+
+/* One packet lost anywhere, the command or only its reply: the motor never starts, and the verified form succeeds.
+ * So does the plain form if the mode read was hit, because reads are retried. */
+void test_STS_Torque_On_Never_Starts_The_Motor_When_A_Packet_Is_Lost(void) {
+    const uint8_t modes[] = {STS_MODE_SPEED, STS_MODE_PWM};
+    for (uint32_t i = 0U; i < 8U * TON_MAX_PACKETS; i++) {
+        uint8_t mode     = modes[i % 2U];
+        uint8_t verified = (uint8_t)((i / 2U) % 2U);
+        char msg[48];
+        use_sim_bus(mode);
+        len_bus.bus.max_read_retries = 1U;
+        sim.bad_arrives = (uint8_t)((i / 4U) % 2U);
+        sim.bad_at      = 1U + (i / 8U);
+        (void)snprintf(msg, sizeof(msg), "mode %u, verified %u, packet %u, arrives %u", (unsigned)mode, (unsigned)verified,
+                       (unsigned)sim.bad_at, (unsigned)sim.bad_arrives);
+
+        sts_result_t res = ((verified != 0U) ? ton_verified : ton_plain)(&len_servo, VW_TORQUE_ON);
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0U, sim.started, msg);
+        if (verified != 0U || sim.bad_at == 1U) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, res, msg);
+        }
+        if (res == STS_OK) {
+            TEST_ASSERT_EQUAL_UINT8_MESSAGE(STS_TORQUE_ENABLE, sim.reg[EXPECTED_REG_TORQUE_ENABLE], msg);
+            TEST_ASSERT_EQUAL_UINT16_MESSAGE(0U, sim_get16(sim_goal_reg()), msg);
+        }
+    }
+}
+
+/* A speed just written keeps the 0 waiting, and the 0 keeps torque on waiting. */
+void test_STS_Torque_On_Keeps_The_Gap_Around_The_0(void) {
+    use_sim_bus(STS_MODE_SPEED);
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, GAP_SPEED, STS_DIR_CCW));
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTorqueEnable(&len_servo, VW_TORQUE_ON));
+    assert_packets("?Mst", "speed, then torque on");
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[2]);
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[2] + GAP_TICKS, gap_tx_tick[3]);
+}
+
+/* With a stopped clock torque on is refused: before the 0 if a gap is open, otherwise after it. */
+void test_STS_Torque_On_Stopped_Clock(void) {
+    const ton_call_t calls[]  = {ton_plain, ton_verified};
+    const char *const after_0[] = {"Ms", "MsS"};
+    for (size_t i = 0U; i < 2U; i++) {
+        use_sim_bus(STS_MODE_SPEED);
+        stop_clock();
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetAcceleration(&len_servo, 0U));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, calls[i](&len_servo, VW_TORQUE_ON));
+        assert_packets("?M", "gap open: nothing written");
+
+        use_sim_bus(STS_MODE_SPEED);
+        stop_clock();
+        TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, calls[i](&len_servo, VW_TORQUE_ON));
+        assert_packets(after_0[i], "no gap open: the 0 is written, torque on is not");
+        TEST_ASSERT_EQUAL_UINT8(0U, sim.started);
+    }
+}
+
+/* ==========================================================================
+ * MOVES
+ * One write carries ramp, goal and speed limit. The driver reads the mode first: in speed mode the same write turns the
+ * wheel, and a step sent to a servo in position mode would be a place.
+ * ========================================================================== */
+
+#define MOVE_POSITION               0x0BB8U   /* 3000 */
+#define MOVE_STEPS                  400U
+#define MOVE_STEPS_CW               0x8190U   /* 400 with the direction bit */
+#define MOVE_OLD_RAMP               7U
+#define MOVE_OLD_GOAL               0x0123U
+
+typedef sts_result_t (*move_call_t)(sts_servo_t *servo, uint32_t speed_limit, uint32_t acceleration);
+
+static sts_result_t move_to(sts_servo_t *servo, uint32_t speed_limit, uint32_t acceleration) {
+    return STS_SetTargetPosition(servo, MOVE_POSITION, speed_limit, acceleration);
+}
+
+static sts_result_t move_by(sts_servo_t *servo, uint32_t speed_limit, uint32_t acceleration) {
+    return STS_SetTargetStep(servo, MOVE_STEPS, STS_DIR_CW, speed_limit, acceleration);
+}
+
+static const struct { const char *name; move_call_t call; uint8_t mode; uint16_t goal; } moves[] = {
+    { "position", move_to, STS_MODE_POSITION, MOVE_POSITION },
+    { "step",     move_by, STS_MODE_STEP,     MOVE_STEPS_CW },
+};
+#define MOVE_COUNT                  (sizeof(moves) / sizeof(moves[0]))
+
+/* The simulated servo in the given mode, with an old value in every motion register. */
+static void use_move_bus(uint8_t mode) {
+    use_sim_bus(mode);
+    sim.reg[EXPECTED_REG_ACCELERATION] = MOVE_OLD_RAMP;
+    sim_set16(EXPECTED_REG_GOAL_POSITION, MOVE_OLD_GOAL);
+}
+
+static void assert_motion_registers(uint8_t ramp, uint16_t goal, uint16_t pwm, uint16_t limit, const char *msg) {
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(ramp, sim.reg[EXPECTED_REG_ACCELERATION], msg);
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(goal, sim_get16(EXPECTED_REG_GOAL_POSITION), msg);
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(pwm, sim_get16(EXPECTED_REG_GOAL_PWM), msg);
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(limit, sim_get16(EXPECTED_REG_GOAL_SPEED), msg);
+}
+
+static void assert_no_move(const char *msg) {
+    assert_motion_registers(MOVE_OLD_RAMP, MOVE_OLD_GOAL, TON_OLD_PWM, TON_OLD_SPEED, msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(STS_TORQUE_DISABLE, sim.reg[EXPECTED_REG_TORQUE_ENABLE], msg);
+}
+
+/* Lowest, highest and named values; whatever was in the registers before is replaced. */
+void test_STS_Move_Carries_Its_Limit_And_Ramp(void) {
+    const struct { uint32_t limit; uint32_t ramp; uint16_t limit_reg; uint8_t ramp_reg; } cases[] = {
+        { MOVE_LIMIT,         MOVE_RAMP,            MOVE_LIMIT, MOVE_RAMP },
+        { 1U,                 1U,                   1U,         1U },
+        { STS_MAX_SPEED,      STS_MAX_ACCELERATION, 3073U,      150U },
+        { STS_SPEED_NO_LIMIT, MOVE_RAMP,            0U,         MOVE_RAMP },
+        { MOVE_LIMIT,         STS_ACCEL_NO_RAMP,    MOVE_LIMIT, 0U },
+    };
+    for (size_t i = 0U; i < MOVE_COUNT; i++) {
+        for (size_t c = 0U; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            use_move_bus(moves[i].mode);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, moves[i].call(&len_servo, cases[c].limit, cases[c].ramp), moves[i].name);
+            assert_packets("Mm", moves[i].name);
+            assert_motion_registers(cases[c].ramp_reg, moves[i].goal, 0U, cases[c].limit_reg, moves[i].name);
+            TEST_ASSERT_EQUAL_UINT32_MESSAGE(EXPECTED_REPLY_TIMEOUT_MS, script.last_timeout_ms, moves[i].name);
+        }
+    }
+}
+
+/* 0 would remove a limit that the caller only forgot to give. The wide values hold a valid one in their low 8 or 16 bits.
+ * Each name in the other's place is a limit and a ramp that were swapped: it must not run without a limit. */
+void test_STS_Move_Refuses_A_Limit_Or_Ramp_Of_0_Or_Out_Of_Range(void) {
+    const uint32_t bad_limits[] = {0U, STS_MAX_SPEED + 1U, 0xFFFFU, 0x10001U, 0x101F4U, STS_ACCEL_NO_RAMP, 0x30000U, 0xFFFFFFFFU};
+    const uint32_t bad_ramps[]  = {0U, STS_MAX_ACCELERATION + 1U, 0xFFU, 0x100U, 0x119U, 0x10001U, STS_SPEED_NO_LIMIT, 0x30000U, 0xFFFFFFFFU};
+    for (size_t i = 0U; i < MOVE_COUNT; i++) {
+        use_move_bus(moves[i].mode);
+        for (size_t v = 0U; v < sizeof(bad_limits) / sizeof(bad_limits[0]); v++) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_INVALID_PARAM, moves[i].call(&len_servo, bad_limits[v], MOVE_RAMP), moves[i].name);
+        }
+        for (size_t v = 0U; v < sizeof(bad_ramps) / sizeof(bad_ramps[0]); v++) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_INVALID_PARAM, moves[i].call(&len_servo, MOVE_LIMIT, bad_ramps[v]), moves[i].name);
+        }
+        assert_packets("", moves[i].name);
+    }
+}
+
+/* Any other mode, known or not: only the mode is read. */
+void test_STS_Move_Not_Sent_In_Another_Mode(void) {
+    const uint8_t modes[] = {STS_MODE_POSITION, STS_MODE_SPEED, STS_MODE_PWM, STS_MODE_STEP, STS_MODE_STEP + 1U, 0xFFU};
+    for (size_t i = 0U; i < MOVE_COUNT * sizeof(modes); i++) {
+        uint8_t mode = modes[i / MOVE_COUNT];
+        const char *name = moves[i % MOVE_COUNT].name;
+        if (mode == moves[i % MOVE_COUNT].mode) {
+            continue;
+        }
+        use_move_bus(mode);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_MODE, moves[i % MOVE_COUNT].call(&len_servo, MOVE_LIMIT, MOVE_RAMP), name);
+        assert_packets("M", name);
+        assert_no_move(name);
+    }
+}
+
+/* The read's own error is returned. A lost reply is read again, like any other read. */
+void test_STS_Move_Not_Sent_Without_The_Mode(void) {
+    for (uint32_t i = 0U; i < MOVE_COUNT * RT_CLASS_COUNT; i++) {
+        const char *name = rt_classes[i / MOVE_COUNT].name;
+        uint8_t mode = moves[i % MOVE_COUNT].mode;
+        for (uint8_t retries = 0U; retries < 2U; retries++) {
+            use_move_bus(mode);
+            len_bus.bus.max_read_retries = retries;
+            sim_fail_at(1U, (rt_class_t)(i / MOVE_COUNT));
+            TEST_ASSERT_EQUAL_INT_MESSAGE((retries != 0U) ? STS_OK : rt_classes[i / MOVE_COUNT].code,
+                                          moves[i % MOVE_COUNT].call(&len_servo, MOVE_LIMIT, MOVE_RAMP), name);
+            assert_packets((retries != 0U) ? "MMm" : "M", name);
+            if (retries == 0U) {
+                assert_no_move(name);
+            }
+        }
+    }
+}
+
+/* The write fails, with the command lost or only its reply: the servo has the whole move or nothing of it. */
+void test_STS_Move_Whole_Or_Not_At_All_And_Sent_Once(void) {
+    for (uint32_t i = 0U; i < 2U * MOVE_COUNT * RT_CLASS_COUNT; i++) {
+        const uint32_t c = i / (2U * MOVE_COUNT);
+        const uint32_t m = (i / 2U) % MOVE_COUNT;
+        use_move_bus(moves[m].mode);
+        len_bus.bus.max_read_retries = 1U;
+        sim_fail_at(2U, (rt_class_t)c);
+        sim.bad_arrives = (uint8_t)(i % 2U);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(rt_classes[c].code, moves[m].call(&len_servo, MOVE_LIMIT, MOVE_RAMP), rt_classes[c].name);
+        assert_packets("Mm", rt_classes[c].name);
+        assert_len_counters((len_counters_t){2U, 0U, 0U, 1U}, rt_classes[c].name);
+        if (sim.bad_arrives != 0U) {
+            assert_motion_registers(MOVE_RAMP, moves[m].goal, 0U, MOVE_LIMIT, rt_classes[c].name);
+        } else {
+            assert_no_move(rt_classes[c].name);
+        }
+    }
+}
+
+/* A flagged fault hides neither the mode nor the move: the servo got it, and the wrong mode is still noticed. */
+void test_STS_Move_When_Servo_Flags_Fault(void) {
+    for (size_t i = 0U; i < MOVE_COUNT; i++) {
+        use_move_bus(moves[i].mode);
+        sim.status = STS_BIT_ERR_OVERHEAT;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_HARDWARE, moves[i].call(&len_servo, MOVE_LIMIT, MOVE_RAMP), moves[i].name);
+        assert_packets("Mm", moves[i].name);
+
+        use_move_bus(STS_MODE_SPEED);
+        sim.status = STS_BIT_ERR_OVERHEAT;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_MODE, moves[i].call(&len_servo, MOVE_LIMIT, MOVE_RAMP), moves[i].name);
+        assert_packets("M", moves[i].name);
+    }
+}
+
+/* No servo answers a broadcast, so nobody's mode is known. */
+void test_STS_Move_Refuses_Broadcast(void) {
+    const uint8_t ids[] = {STS_ID_BROADCAST_SYNC, STS_ID_BROADCAST_ASYNC};
+    use_vw_bus(NULL, 0U);
+    for (size_t i = 0U; i < MOVE_COUNT * sizeof(ids); i++) {
+        len_servo.id = ids[i / MOVE_COUNT];
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, moves[i % MOVE_COUNT].call(&len_servo, MOVE_LIMIT, MOVE_RAMP));
+    }
+    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+}
+
+/* The move waits for the gap after the write before it, and the next write waits for the move's. */
+void test_STS_Move_Keeps_The_Gap(void) {
+    use_move_bus(STS_MODE_POSITION);
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetAcceleration(&len_servo, MOVE_RAMP));
+    TEST_ASSERT_EQUAL_INT(STS_OK, move_to(&len_servo, MOVE_LIMIT, MOVE_RAMP));
+    TEST_ASSERT_EQUAL_INT(STS_OK, next_write(&len_servo));
+    assert_packets("?Mmt", "acceleration, move, torque on");
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[0] + GAP_TICKS, gap_tx_tick[2]);
+    TEST_ASSERT_EQUAL_UINT32(gap_end_tick[2] + GAP_TICKS, gap_tx_tick[3]);
+}
+
+void test_STS_Move_Stopped_Clock(void) {
+    use_move_bus(STS_MODE_STEP);
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, move_by(&len_servo, MOVE_LIMIT, MOVE_RAMP));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, move_by(&len_servo, MOVE_LIMIT, MOVE_RAMP));
+    assert_packets("MmM", "the second step is not sent");
+}
+
+/* The names work here as well, and plain 0 stays valid: it stops the wheel in speed mode. */
+void test_STS_Speed_And_Acceleration_Take_0_And_The_Names(void) {
+    const uint32_t speeds[] = {0U, STS_SPEED_NO_LIMIT};
+    const uint32_t ramps[]  = {0U, STS_ACCEL_NO_RAMP};
+    const uint32_t bad_speeds[] = {0x10001U, STS_ACCEL_NO_RAMP};
+    const uint32_t bad_ramps[]  = {0x20001U, STS_SPEED_NO_LIMIT};
+    for (size_t i = 0U; i < 2U; i++) {
+        use_move_bus(STS_MODE_POSITION);
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, speeds[i], STS_DIR_CW));
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetAcceleration(&len_servo, ramps[i]));
+        assert_motion_registers(0U, MOVE_OLD_GOAL, TON_OLD_PWM, STS_SPEED_DIRECTION_BIT, "CW");
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetTargetSpeed(&len_servo, speeds[i], STS_DIR_CCW));
+        TEST_ASSERT_EQUAL_HEX16(0U, sim_get16(EXPECTED_REG_GOAL_SPEED));
+        assert_packets("??s", "three writes");
+
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetSpeed(&len_servo, bad_speeds[i], STS_DIR_CCW));
+        TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, STS_SetTargetAcceleration(&len_servo, bad_ramps[i]));
+        TEST_ASSERT_EQUAL_UINT32(3U, script.tx_count);
+    }
+}
+
+/* ==========================================================================
+ * SETTINGS
+ * A servo uses a setting (0x05-0x27) at once. With its lock open it saves the setting too. The driver closes the lock
+ * before it writes one; only STS_SaveSetting and STS_SetID open it, for a single write, and close it again.
+ * ========================================================================== */
+
+#define SET_REG8                    0x15U     /* P gain of the position loop */
+#define SET_REG16                   0x09U     /* Minimum angle limit */
+#define SET_VALUE8                  20U
+#define SET_VALUE16                 0x0123U
+#define SAVE_LIMIT_MS               500U      /* Required: longer than SIM_SAVE_MS, the longest save */
+#define SAVE_PACKETS                7U        /* ToLvVcL */
+#define SAVE_OPEN                   2U
+#define SAVE_WRITE                  4U        /* The packet that the servo saves */
+#define SAVE_CLOSE                  6U
+#define ID_PACKETS                  13U       /* TnnLiIToLiIcL */
+#define ID_CHANGE                   5U
+#define ID_FOUND                    6U
+#define ID_SAVE_WRITE               10U
+#define SAVE_READS_PER_TICK         8000U
+
+static sts_result_t set_8(sts_servo_t *s)             { return STS_Write8(s, SET_REG8, SET_VALUE8); }
+static sts_result_t set_16(sts_servo_t *s)            { return STS_Write16(s, SET_REG16, SET_VALUE16); }
+static sts_result_t set_mode(sts_servo_t *s)          { return STS_SetOperatingMode(s, STS_MODE_STEP); }
+static sts_result_t set_8_verified(sts_servo_t *s)    { return STS_Write8Verified(s, SET_REG8, SET_VALUE8); }
+static sts_result_t set_16_verified(sts_servo_t *s)   { return STS_Write16Verified(s, SET_REG16, SET_VALUE16); }
+static sts_result_t set_mode_verified(sts_servo_t *s) { return STS_SetOperatingModeVerified(s, STS_MODE_STEP); }
+
+typedef struct {
+    const char  *name;
+    sts_result_t (*call)(sts_servo_t *servo);
+    uint8_t      reg;
+    uint16_t     value;
+    const char  *closed;   /* Packets if the lock is closed */
+    const char  *open;     /* Packets if it is open */
+} set_case_t;
+
+#define SET_PLAIN_COUNT             3U
+#define SET_SINGLE_COUNT            5U        /* All but the verified mode change, which starts again once after an error */
+static const set_case_t sets[] = {
+    { "Write8",                   set_8,             SET_REG8,                    SET_VALUE8,    "Lv",  "LcLv" },
+    { "Write16",                  set_16,            SET_REG16,                   SET_VALUE16,   "Lv",  "LcLv" },
+    { "SetOperatingMode",         set_mode,          EXPECTED_REG_OPERATION_MODE, STS_MODE_STEP, "Lv",  "LcLv" },
+    { "Write8Verified",           set_8_verified,    SET_REG8,                    SET_VALUE8,    "LvV", "LcLvV" },
+    { "Write16Verified",          set_16_verified,   SET_REG16,                   SET_VALUE16,   "LvV", "LcLvV" },
+    { "SetOperatingModeVerified", set_mode_verified, EXPECTED_REG_OPERATION_MODE, STS_MODE_STEP, "LvM", "LcLvM" },
+};
+#define SET_COUNT                   (sizeof(sets) / sizeof(sets[0]))
+
+/* All settings, in use or saved, are as at the start, except that the one at reg (one or two bytes) has the value. */
+static void assert_settings(const uint8_t *settings, uint8_t reg, uint16_t value, const char *msg) {
+    uint8_t expected[SIM_SETTINGS_LAST + 1U] = {0};
+    expected[EXPECTED_REG_ID] = TEST_VALID_ID;
+    expected[reg] = (uint8_t)(value & 0xFFU);
+    if (value > 0xFFU) {
+        expected[reg + 1U] = (uint8_t)(value >> 8U);
+    }
+    TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected, settings, sizeof(expected), msg);
+}
+
+static void assert_no_setting_changed(const uint8_t *settings, const char *msg) {
+    assert_settings(settings, EXPECTED_REG_ID, TEST_VALID_ID, msg);
+}
+
+/* The limit is long for packet long_one only, counted from 1; 0 = for none. */
+static void assert_reply_limits(uint32_t long_one) {
+    for (uint32_t i = 0U; i < script.tx_count; i++) {
+        TEST_ASSERT_EQUAL_UINT32((i + 1U == long_one) ? SAVE_LIMIT_MS : EXPECTED_REPLY_TIMEOUT_MS, sim_limit_ms[i]);
+    }
+}
+
+/* Every way to write a setting: it is in use and not saved, also if somebody has left the lock open. */
+void test_STS_Setting_Is_Used_But_Not_Saved(void) {
+    for (size_t i = 0U; i < 2U * SET_COUNT; i++) {
+        const set_case_t *set = &sets[i / 2U];
+        use_sim_bus(STS_MODE_POSITION);
+        sim.reg[EXPECTED_REG_LOCK] = (uint8_t)(i % 2U);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, set->call(&len_servo), set->name);
+        assert_packets((i % 2U == EXPECTED_LOCK_OPEN) ? set->open : set->closed, set->name);
+        assert_reply_limits(0U);
+        assert_settings(sim.reg, set->reg, set->value, set->name);
+        assert_no_setting_changed(sim.saved, set->name);
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(EXPECTED_LOCK_CLOSED, sim.reg[EXPECTED_REG_LOCK], set->name);
+    }
+}
+
+void test_STS_Setting_Null_Handle(void) {
+    for (size_t i = 0U; i < SET_COUNT; i++) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_NULL_PTR, sets[i].call(NULL), sets[i].name);
+    }
+}
+
+/* Where the settings end: 0x27 is the last one, and a 16-bit write that starts there still counts. */
+void test_STS_Lock_Is_Read_Before_Settings_Only(void) {
+    const struct { uint8_t reg; uint8_t bytes; uint32_t packets; } cases[] = {
+        { EXPECTED_REG_ID + 1U, 1U, 2U }, { SIM_SETTINGS_LAST, 1U, 2U }, { SIM_SETTINGS_LAST, 2U, 2U },
+        { SIM_SETTINGS_LAST + 1U, 1U, 1U }, { EXPECTED_REG_LOCK - 1U, 1U, 1U }, { EXPECTED_REG_LOCK - 2U, 2U, 1U },
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        use_sim_bus(STS_MODE_POSITION);
+        TEST_ASSERT_EQUAL_INT(STS_OK, (cases[i].bytes == 1U) ? STS_Write8(&len_servo, cases[i].reg, 0U)
+                                                             : STS_Write16(&len_servo, cases[i].reg, 0U));
+        TEST_ASSERT_EQUAL_UINT32(cases[i].packets, script.tx_count);
+        TEST_ASSERT_EQUAL_HEX8(cases[i].reg, script.tx_log[cases[i].packets - 1U][VW_IDX_ADDRESS]);
+    }
+}
+
+/* The lock cannot be read, or not be closed: the error is returned and the setting is not sent. If only the answer to the
+ * closing write is missing, the read after it shows that the lock is closed. */
+void test_STS_Setting_Not_Sent_Unless_The_Lock_Is_Closed(void) {
+    for (uint32_t i = 0U; i < 8U * SET_COUNT * RT_CLASS_COUNT; i++) {
+        const uint32_t    k       = (i / 8U) % SET_COUNT;
+        const rt_class_t  c       = (rt_class_t)(i / (8U * SET_COUNT));
+        const uint32_t    nr      = i % 4U;   /* 0: read, lock closed. 1 to 3: read, close and read again, lock open */
+        const uint8_t     arrives = (uint8_t)((i / 4U) % 2U);
+        const uint8_t     closed  = (nr == 2U && arrives != 0U) ? 1U : 0U;
+        char msg[80];
+        (void)snprintf(msg, sizeof(msg), "%s, %s, case %u, arrives %u", sets[k].name, rt_classes[c].name, (unsigned)nr, (unsigned)arrives);
+        use_sim_bus(STS_MODE_POSITION);
+        sim.reg[EXPECTED_REG_LOCK] = (nr == 0U) ? EXPECTED_LOCK_CLOSED : EXPECTED_LOCK_OPEN;
+        sim_fail_at((nr == 0U) ? 1U : nr, c);
+        sim.bad_arrives = arrives;
+
+        sts_result_t res = sets[k].call(&len_servo);
+        assert_no_setting_changed(sim.saved, msg);
+        if (closed != 0U || k >= SET_SINGLE_COUNT) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, res, msg);
+            assert_settings(sim.reg, sets[k].reg, sets[k].value, msg);
+        } else {
+            TEST_ASSERT_EQUAL_INT_MESSAGE((nr == 2U) ? STS_ERR_VERIFY : rt_classes[c].code, res, msg);
+            assert_packets((nr < 2U) ? "L" : "LcL", msg);
+            assert_no_setting_changed(sim.reg, msg);
+        }
+    }
+}
+
+/* A flagged fault does not hide the lock: a wrong voltage limit, which raises one, can still be corrected. */
+void test_STS_Setting_Written_When_Servo_Flags_Fault(void) {
+    for (size_t i = 0U; i < SET_COUNT; i++) {
+        use_sim_bus(STS_MODE_POSITION);
+        sim.reg[EXPECTED_REG_LOCK] = EXPECTED_LOCK_OPEN;
+        sim.status = STS_BIT_ERR_OVERHEAT;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_HARDWARE, sets[i].call(&len_servo), sets[i].name);
+        assert_packets(sets[i].open, sets[i].name);
+        assert_settings(sim.reg, sets[i].reg, sets[i].value, sets[i].name);
+        assert_no_setting_changed(sim.saved, sets[i].name);
+    }
+}
+
+/* One attempt, as for every write, although reads are retried. */
+void test_STS_Setting_Write_Not_Repeated(void) {
+    for (uint32_t i = 0U; i < SET_PLAIN_COUNT * RT_CLASS_COUNT; i++) {
+        const set_case_t *set = &sets[i % SET_PLAIN_COUNT];
+        const rt_class_t  c   = (rt_class_t)(i / SET_PLAIN_COUNT);
+        use_sim_bus(STS_MODE_POSITION);
+        len_bus.bus.max_read_retries = LEN_RETRIES;
+        sim_fail_at(2U, c);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(rt_classes[c].code, set->call(&len_servo), rt_classes[c].name);
+        assert_packets(set->closed, rt_classes[c].name);
+        assert_len_counters((len_counters_t){2U, 0U, 0U, 1U}, rt_classes[c].name);
+    }
+}
+
+/* Nobody answers a broadcast, so the lock is closed every time, and the setting follows only if that was sent. */
+void test_STS_Broadcast_Setting_Closes_The_Lock_First(void) {
+    for (size_t i = 0U; i < SET_PLAIN_COUNT; i++) {
+        sts_servo_t all = gap_servo(STS_ID_BROADCAST_SYNC);
+        use_sim_bus(STS_MODE_POSITION);
+        sim.reg[EXPECTED_REG_LOCK] = EXPECTED_LOCK_OPEN;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, sets[i].call(&all), sets[i].name);
+        assert_packets_to("cv", "aa", sets[i].name);
+        assert_settings(sim.reg, sets[i].reg, sets[i].value, sets[i].name);
+        assert_no_setting_changed(sim.saved, sets[i].name);
+
+        use_sim_bus(STS_MODE_POSITION);
+        sim_fail_at(1U, RT_TX_FAIL);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_TX_FAIL, sets[i].call(&all), sets[i].name);
+        assert_packets_to("c", "a", sets[i].name);
+    }
+}
+
+/* --- Saving --- */
+
+static void assert_saved(uint32_t saves, const char *msg) {
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(saves, sim.saves, msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(EXPECTED_LOCK_CLOSED, sim.reg[EXPECTED_REG_LOCK], msg);
+}
+
+/* The lock is open for one write, and only that one may take long. */
+void test_STS_SaveSetting_Opens_The_Lock_For_One_Write(void) {
+    const struct { uint8_t reg; uint16_t value; const char *packets; } cases[] = {
+        { SET_REG8, SET_VALUE8, "ToLvVcL" }, { SET_REG16, SET_VALUE16, "ToLvVcL" },
+        { EXPECTED_REG_OPERATION_MODE, STS_MODE_STEP, "ToLvMcL" },
+    };
+    for (size_t i = 0U; i < 2U * (sizeof(cases) / sizeof(cases[0])); i++) {
+        use_sim_bus(STS_MODE_POSITION);
+        sim.reg[EXPECTED_REG_LOCK] = (uint8_t)(i % 2U);
+        const uint32_t start = mock_clock.now;
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SaveSetting(&len_servo, cases[i / 2U].reg, cases[i / 2U].value));
+        TEST_ASSERT_LESS_THAN_UINT32(SAVE_LIMIT_MS, mock_clock.now - start);
+        assert_packets(cases[i / 2U].packets, "save");
+        assert_reply_limits(SAVE_WRITE);
+        assert_settings(sim.reg, cases[i / 2U].reg, cases[i / 2U].value, "in use");
+        assert_settings(sim.saved, cases[i / 2U].reg, cases[i / 2U].value, "saved");
+        assert_saved(1U, "saved once");
+    }
+}
+
+/* Bytes of the setting at each address from 0x00 on, as in Feetech's register table. 0: the ID, the baud rate, what cannot
+ * be written, and the second byte of a setting. 0x18 counts as one byte, because Feetech's tables differ there. */
+void test_STS_SaveSetting_Knows_The_Size_Of_Each_Setting(void) {
+    static const char sizes[] = "0000000" "11" "20" "20" "111" "20" "1111111111" "20" "1" "20" "1111111";
+    TEST_ASSERT_EQUAL_UINT32(SIM_SETTINGS_LAST + 2U, sizeof(sizes));
+    for (uint32_t reg = 0U; reg <= 0xFFU; reg++) {
+        const uint32_t size = (reg <= SIM_SETTINGS_LAST) ? (uint32_t)(sizes[reg] - '0') : 0U;
+        const uint32_t max  = (size == 2U) ? 0xFFFFU : 0xFFU;
+        char msg[16];
+        (void)snprintf(msg, sizeof(msg), "0x%02X", (unsigned)reg);
+        use_sim_bus(STS_MODE_POSITION);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_INVALID_PARAM, STS_SaveSetting(&len_servo, (uint8_t)reg, max + 1U), msg);
+        if (size == 0U) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(STS_ERR_INVALID_PARAM, STS_SaveSetting(&len_servo, (uint8_t)reg, 1U), msg);
+        }
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, script.tx_count, msg);
+        if (size != 0U) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, STS_SaveSetting(&len_servo, (uint8_t)reg, max), msg);
+            assert_settings(sim.saved, (uint8_t)reg, (uint16_t)max, msg);
+            TEST_ASSERT_EQUAL_UINT16_MESSAGE(STS_IDX_INSTRUCTION + 3U + size, script.tx_log_len[SAVE_WRITE - 1U], msg);
+        }
+    }
+}
+
+typedef sts_result_t (*save_call_t)(sts_servo_t *servo, uint32_t value);
+static sts_result_t save_8(sts_servo_t *s, uint32_t value)  { return STS_SaveSetting(s, SET_REG8, value); }
+static sts_result_t save_16(sts_servo_t *s, uint32_t value) { return STS_SaveSetting(s, SET_REG16, value); }
+static const save_call_t saves[] = { save_8, save_16, STS_SetID };
+#define SAVE_CALLS                  (sizeof(saves) / sizeof(saves[0]))
+
+/* The wide values hold a valid one in their low 8 or 16 bits. */
+void test_STS_Save_Refuses_Wrong_Arguments(void) {
+    const uint8_t  handles[] = { STS_ID_BROADCAST_SYNC, STS_ID_BROADCAST_ASYNC };
+    const uint32_t wide[]    = { 0x10014U, 0xFFFF0014U };
+    use_sim_bus(STS_MODE_POSITION);
+    for (size_t i = 0U; i < SAVE_CALLS; i++) {
+        TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, saves[i](NULL, VW_NEW_ID));
+        for (size_t k = 0U; k < 2U; k++) {
+            sts_servo_t all = gap_servo(handles[k]);
+            TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, saves[i](&all, VW_NEW_ID));
+            TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, saves[i](&len_servo, wide[k]));
+        }
+        sts_servo_t no_bus = gap_servo(TEST_VALID_ID);
+        no_bus.bus = NULL;
+        TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, saves[i](&no_bus, VW_NEW_ID));
+    }
+    TEST_ASSERT_EQUAL_INT(STS_ERR_INVALID_PARAM, save_8(&len_servo, 0x114U));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_NULL_PTR, STS_SaveSetting(NULL, STS_REG_ID, SET_VALUE8));   /* first of two errors */
+    TEST_ASSERT_EQUAL_UINT32(0U, script.tx_count);
+}
+
+/* Nothing is written with torque on, with a fault flagged, or without a clock to time the save. */
+void test_STS_Save_Refused_By_The_State_Of_The_Servo(void) {
+    for (size_t i = 0U; i < SAVE_CALLS; i++) {
+        use_sim_bus(STS_MODE_POSITION);
+        sim.reg[EXPECTED_REG_TORQUE_ENABLE] = STS_TORQUE_ENABLE;
+        TEST_ASSERT_EQUAL_INT(STS_ERR_TORQUE_ON, saves[i](&len_servo, VW_NEW_ID));
+        assert_packets("T", "torque on");
+
+        use_sim_bus(STS_MODE_POSITION);
+        sim.status = STS_BIT_ERR_OVERHEAT;
+        TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, saves[i](&len_servo, VW_NEW_ID));
+        assert_packets("T", "fault flag");
+    }
+    use_sim_bus(STS_MODE_POSITION);
+    len_bus.bus.get_tick_ms = NULL;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, save_8(&len_servo, SET_VALUE8));
+    assert_packets("T", "no clock");
+}
+
+/* Any packet fails in any way: the lock is closed again, STS_OK means saved, and the same call then succeeds. Only the save
+ * itself needs its answer: a read is retried, and the lock is read back. */
+void test_STS_SaveSetting_With_A_Failure_At_Any_Packet(void) {
+    for (uint32_t i = 0U; i < 8U * SAVE_PACKETS * RT_CLASS_COUNT; i++) {
+        const rt_class_t c     = (rt_class_t)((i / 8U) % RT_CLASS_COUNT);
+        const uint8_t    reg   = ((i / 4U) % 2U == 0U) ? SET_REG8 : SET_REG16;
+        const uint16_t   value = (reg == SET_REG8) ? SET_VALUE8 : SET_VALUE16;
+        char msg[80];
+        use_sim_bus(STS_MODE_POSITION);
+        len_bus.bus.max_read_retries = (uint8_t)(i % 2U);
+        sim_fail_at(1U + i / (8U * RT_CLASS_COUNT), c);
+        sim.bad_arrives = (uint8_t)((i / 2U) % 2U);
+        (void)snprintf(msg, sizeof(msg), "0x%02X, packet %u, %s, arrives %u, retries %u", (unsigned)reg, (unsigned)sim.bad_at,
+                       rt_classes[c].name, (unsigned)sim.bad_arrives, (unsigned)(i % 2U));
+
+        sts_result_t expected = (i % 2U != 0U || sim.bad_at >= SAVE_CLOSE) ? STS_OK : rt_classes[c].code;
+        if (sim.bad_at == SAVE_OPEN) {
+            expected = (sim.bad_arrives != 0U) ? STS_OK : STS_ERR_VERIFY;
+        } else if (sim.bad_at == SAVE_WRITE) {
+            expected = rt_classes[c].code;
+        }
+        sts_result_t res = STS_SaveSetting(&len_servo, reg, value);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(expected, res, msg);
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(EXPECTED_LOCK_CLOSED, sim.reg[EXPECTED_REG_LOCK], msg);
+        if (sim.bad_at == SAVE_WRITE) {
+            TEST_ASSERT_GREATER_THAN_UINT32_MESSAGE(SAVE_LIMIT_MS, gap_tx_tick[SAVE_WRITE] - gap_tx_tick[SAVE_WRITE - 1U], msg);
+        }
+        if (res == STS_OK) {
+            assert_settings(sim.saved, reg, value, msg);
+        }
+        sim.bad_at = 0U;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, STS_SaveSetting(&len_servo, reg, value), msg);
+        assert_settings(sim.reg, reg, value, msg);
+        assert_settings(sim.saved, reg, value, msg);
+        assert_saved(1U, msg);
+    }
+}
+
+/* An acknowledgement, perhaps a late one to something else, but the servo has not got the value. */
+void test_STS_SaveSetting_Answer_Without_The_Value(void) {
+    const struct { uint8_t reg; uint16_t value; } cases[] = {
+        { SET_REG8, SET_VALUE8 }, { SET_REG16, SET_VALUE16 }, { SET_REG16, SET_VALUE16 & 0xFF00U },
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        use_sim_bus(STS_MODE_POSITION);
+        sim.bad_at = SAVE_WRITE;
+        sim.bad    = (mock_step_t)VW_ACK;
+        TEST_ASSERT_EQUAL_INT(STS_ERR_VERIFY, STS_SaveSetting(&len_servo, cases[i].reg, cases[i].value));
+        assert_packets("ToLvVcL", "closed again");
+        assert_saved(0U, "not saved");
+    }
+}
+
+/* The fault comes up during the save: the servo has answered, so there is no long wait, and the value may be saved. */
+void test_STS_SaveSetting_Fault_Flagged_During_The_Save(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    sim.status = STS_BIT_ERR_VOLTAGE;
+    sim.bad_at = 1U;
+    sim.bad    = (mock_step_t)VW_RB8(0U, VW_TORQUE_OFF);
+    const uint32_t start = mock_clock.now;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, save_8(&len_servo, SET_VALUE8));
+    TEST_ASSERT_LESS_THAN_UINT32(SAVE_LIMIT_MS, mock_clock.now - start);
+    assert_packets("ToLvcL", "closed again");
+    assert_saved(1U, "saved all the same");
+}
+
+/* A servo that answers no more, from any packet on: the call ends with an error, and the handle stays at the ID at which
+ * the servo answered last. */
+void test_STS_Save_Ends_When_The_Servo_Is_Gone(void) {
+    for (size_t i = 0U; i < SAVE_CALLS; i++) {
+        const uint32_t packets = (saves[i] == STS_SetID) ? ID_PACKETS : SAVE_PACKETS;
+        for (uint32_t from = 1U; from <= packets; from++) {
+            use_sim_bus(STS_MODE_POSITION);
+            sim_fail_at(from, RT_LOST);
+            sim.bad_more = UINT32_MAX;
+            TEST_ASSERT_EQUAL_INT(STS_ERR_TIMEOUT, saves[i](&len_servo, VW_NEW_ID));
+            TEST_ASSERT_EQUAL_UINT8((saves[i] == STS_SetID && from > ID_FOUND) ? VW_NEW_ID : TEST_VALID_ID, len_servo.id);
+        }
+    }
+}
+
+/* The lock is closed even if two closing writes in a row get lost. */
+void test_STS_SaveSetting_Closes_The_Lock_At_The_Third_Try(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    sim_fail_at(6U, RT_LOST);
+    sim.bad_more = 2U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, save_8(&len_servo, SET_VALUE8));
+    assert_packets("ToLvVcLcLcL", "third try");
+    assert_saved(1U, "third try");
+}
+
+/* Shows each value for as many reads as the board makes in 1 ms, or more; use with the mock clock stopped. */
+static uint32_t save_board_clock(void) {
+    uint32_t now = mock_get_tick();
+    if (mock_clock.reads % SAVE_READS_PER_TICK == 0U) {
+        mock_clock.now++;
+    }
+    return now;
+}
+
+/* A servo that may still be saving is left alone for the whole time, however often the clock can be read meanwhile. */
+void test_STS_Save_Failed_Wait_Is_As_Long_On_The_Board(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    stop_clock();
+    len_bus.bus.get_tick_ms = save_board_clock;
+    sim_fail_at(SAVE_WRITE, RT_STAGE1_RX_FAIL);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_RX_FAIL, save_8(&len_servo, SET_VALUE8));
+    assert_packets("ToLvcL", "closed again");
+    TEST_ASSERT_EQUAL_UINT32(SAVE_LIMIT_MS + 1U, gap_tx_tick[SAVE_WRITE] - gap_tx_tick[SAVE_WRITE - 1U]);
+}
+
+/* The clock stops: the wait after a failed save ends all the same. After a goal the lock cannot even be opened. */
+void test_STS_Save_Stopped_Clock(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    stop_clock();
+    sim_fail_at(SAVE_WRITE, RT_STAGE1_RX_FAIL);
+    sim.bad_arrives = 1U;
+    uint32_t reads = mock_clock.reads;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_RX_FAIL, save_8(&len_servo, SET_VALUE8));
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(STS_CLOCK_MAX_POLLS + 1U, mock_clock.reads - reads);
+    assert_packets("ToLvcL", "closed again");
+    assert_saved(1U, "saved, but not acknowledged");
+
+    use_sim_bus(STS_MODE_POSITION);
+    stop_clock();
+    TEST_ASSERT_EQUAL_INT(STS_OK, write_goal(&len_servo, GAP_POSITION));
+    sim.reg[EXPECTED_REG_TORQUE_ENABLE] = STS_TORQUE_DISABLE;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, save_8(&len_servo, SET_VALUE8));
+    TEST_ASSERT_EQUAL_INT(STS_ERR_CLOCK, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_packets_to("?TTnnL", "000110", "no write but the goal");
+    TEST_ASSERT_EQUAL_UINT8(TEST_VALID_ID, len_servo.id);
+}
+
+/* --- ID --- */
+
+static void assert_id(uint8_t in_use, uint8_t saved, const char *msg) {
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(in_use, sim.reg[EXPECTED_REG_ID], msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(saved, sim.saved[EXPECTED_REG_ID], msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(in_use, len_servo.id, msg);
+}
+
+/* Free, changed, found at the new ID, and only then saved. A lock left open is closed before the change. */
+void test_STS_SetID_Changes_Checks_Then_Saves(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    len_servo.is_online = STS_ONLINE;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&len_servo, VW_NEW_ID));
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(STS_ONLINE, len_servo.is_online, "the pings at the free ID do not count");
+    assert_packets_to("TnnLiIToLiIcL", "0110011111111", "lock closed");
+    assert_reply_limits(ID_SAVE_WRITE);
+    assert_id(VW_NEW_ID, VW_NEW_ID, "lock closed");
+    assert_saved(1U, "lock closed");
+
+    use_sim_bus(STS_MODE_POSITION);
+    sim.reg[EXPECTED_REG_LOCK] = EXPECTED_LOCK_OPEN;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_packets_to("TnnLcLiIToLiIcL", "011000011111111", "lock open");
+    assert_id(VW_NEW_ID, VW_NEW_ID, "lock open");
+    assert_saved(1U, "lock open");
+}
+
+void test_STS_SetID_From_And_To_The_Lowest_And_Highest_ID(void) {
+    const uint8_t ids[] = { TEST_MIN_ID, TEST_MAX_ID };
+    for (size_t i = 0U; i < 2U; i++) {
+        use_sim_bus(STS_MODE_POSITION);
+        len_servo.id = sim.reg[EXPECTED_REG_ID] = sim.saved[EXPECTED_REG_ID] = ids[i];
+        TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&len_servo, ids[1U - i]));
+        assert_id(ids[1U - i], ids[1U - i], "lowest and highest");
+    }
+}
+
+/* The second call after an error: the servo has the new ID already, so it is saved and nothing else. */
+void test_STS_SetID_Same_ID_Is_Only_Saved(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    len_servo.id = sim.reg[EXPECTED_REG_ID] = VW_NEW_ID;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_packets_to("ToLiIcL", "1111111", "saved only");
+    assert_id(VW_NEW_ID, VW_NEW_ID, "saved only");
+
+    use_sim_bus(STS_MODE_POSITION);
+    len_servo.id = sim.reg[EXPECTED_REG_ID] = VW_NEW_ID;
+    sim.reg[EXPECTED_REG_TORQUE_ENABLE] = STS_TORQUE_ENABLE;
+    TEST_ASSERT_EQUAL_INT(STS_ERR_TORQUE_ON, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_packets_to("T", "1", "not saved with torque on");
+}
+
+/* The servo has changed its ID, and the first two questions there get lost. */
+void test_STS_SetID_Found_At_The_Third_Try(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    sim_fail_at(6U, RT_LOST);
+    sim.bad_more = 2U;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_packets_to("TnnLiIIIIIToLiIcL", "01100101011111111", "third try");
+    assert_id(VW_NEW_ID, VW_NEW_ID, "third try");
+}
+
+/* A fault is flagged from the change on: the servo is found all the same. Its ID is saved by a call after the fault. */
+void test_STS_SetID_Fault_Flagged_During_The_Change(void) {
+    use_sim_bus(STS_MODE_POSITION);
+    sim.status = STS_BIT_ERR_OVERHEAT;
+    sim.bad_at = 1U;
+    sim.bad    = (mock_step_t)VW_RB8(0U, VW_TORQUE_OFF);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_HARDWARE, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_id(VW_NEW_ID, TEST_VALID_ID, "changed, not saved");
+
+    sim.status = STS_STATUS_OK;
+    TEST_ASSERT_EQUAL_INT(STS_OK, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_id(VW_NEW_ID, VW_NEW_ID, "saved");
+}
+
+/* Somebody at the new ID, also if one answer is lost, or an answer that cannot be read: nothing is changed. */
+void test_STS_SetID_Refused_If_The_New_ID_Answers(void) {
+    for (uint32_t i = 0U; i < 2U * RT_CLASS_COUNT; i++) {
+        const rt_class_t c     = (rt_class_t)(i / 2U);
+        const uint8_t    taken = (uint8_t)(i % 2U);
+        const uint8_t    lost  = (rt_classes[c].code == STS_ERR_TIMEOUT) ? 1U : 0U;
+        use_sim_bus(STS_MODE_POSITION);
+        sim.other_id = (taken != 0U) ? VW_NEW_ID : TEST_VALID_ID;
+        sim_fail_at(2U, c);
+        const uint8_t is_free = (taken == 0U && lost != 0U) ? 1U : 0U;
+        TEST_ASSERT_EQUAL_INT_MESSAGE((is_free != 0U) ? STS_OK : STS_ERR_ID_IN_USE, STS_SetID(&len_servo, VW_NEW_ID), rt_classes[c].name);
+        if (is_free == 0U) {
+            assert_packets_to((lost != 0U) ? "Tnn" : "Tn", (lost != 0U) ? "011" : "01", rt_classes[c].name);
+            assert_id(TEST_VALID_ID, TEST_VALID_ID, rt_classes[c].name);
+        }
+    }
+    use_sim_bus(STS_MODE_POSITION);
+    sim.other_id = VW_NEW_ID;
+    sim.status   = STS_BIT_ERR_OVERHEAT;
+    sim.bad_at   = 1U;   /* This servo has no fault, the one at the new ID has */
+    sim.bad      = (mock_step_t)VW_RB8(0U, VW_TORQUE_OFF);
+    TEST_ASSERT_EQUAL_INT(STS_ERR_ID_IN_USE, STS_SetID(&len_servo, VW_NEW_ID));
+    assert_packets_to("Tn", "01", "a fault flag is an answer too");
+}
+
+/* Any packet fails in any way, and the servo's supply may fail at that packet: the handle always has the ID at which the servo
+ * is, STS_OK means that the new one is saved, a closed lock is closed again, and the same call then succeeds. (The simulated
+ * servo is back at once; a real one may have to be searched for, see STS_SetID.) */
+void test_STS_SetID_With_A_Failure_At_Any_Packet(void) {
+    for (uint32_t i = 0U; i < 16U * (ID_PACKETS + 4U) * RT_CLASS_COUNT; i++) {
+        const rt_class_t c     = (rt_class_t)((i / 16U) % RT_CLASS_COUNT);
+        const uint8_t  restart = (uint8_t)((i / 8U) % 2U);
+        const uint8_t  lock    = (uint8_t)((i / 4U) % 2U);
+        char msg[80];
+        use_sim_bus(STS_MODE_POSITION);
+        len_bus.bus.max_read_retries = (uint8_t)(i % 2U);
+        sim.reg[EXPECTED_REG_LOCK]   = lock;
+        sim_fail_at(1U + i / (16U * RT_CLASS_COUNT), c);
+        sim.bad_arrives  = (uint8_t)((i / 2U) % 2U);
+        sim.bad_restarts = restart;
+        (void)snprintf(msg, sizeof(msg), "packet %u, %s, restart %u, arrives %u, retries %u, lock %u", (unsigned)sim.bad_at,
+                       rt_classes[c].name, (unsigned)restart, (unsigned)sim.bad_arrives, (unsigned)(i % 2U), (unsigned)lock);
+
+        sts_result_t res = STS_SetID(&len_servo, VW_NEW_ID);
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(sim.reg[EXPECTED_REG_ID], len_servo.id, msg);
+        if (sim.bad_at == ID_CHANGE && restart == 0U && lock == EXPECTED_LOCK_CLOSED && i % 2U == 0U) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE((sim.bad_arrives != 0U) ? STS_OK : STS_ERR_VERIFY, res, msg);
+        }
+        if (res == STS_OK || lock == EXPECTED_LOCK_CLOSED) {
+            TEST_ASSERT_EQUAL_UINT8_MESSAGE(EXPECTED_LOCK_CLOSED, sim.reg[EXPECTED_REG_LOCK], msg);
+        }
+        if (res == STS_OK) {
+            assert_id(VW_NEW_ID, VW_NEW_ID, msg);
+        }
+        sim.bad_at = 0U;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(STS_OK, STS_SetID(&len_servo, VW_NEW_ID), msg);
+        assert_id(VW_NEW_ID, VW_NEW_ID, msg);
+        assert_saved(1U, msg);
+    }
 }

@@ -19,7 +19,31 @@
 #include "sts_servo_cmd.h"
 #include "sts_servo.h"
 #include "sts_registers.h"
+#include "sts_servo_internal.h"
 
+/* In speed and PWM mode torque on starts the motor with the goal still in the servo, so that goal goes to 0 first. */
+static sts_result_t torque_on(sts_servo_t *servo, uint8_t verified) {
+    uint8_t mode = 0xFFU;   /* no valid mode */
+    sts_result_t res = sts_read8_any_status(servo, STS_REG_OPERATION_MODE, &mode);
+    if (res != STS_OK) {
+        return res;
+    }
+    if (mode > (uint8_t)STS_MODE_STEP) {
+        return STS_ERR_MODE;
+    }
+
+    if (mode == (uint8_t)STS_MODE_SPEED || mode == (uint8_t)STS_MODE_PWM) {
+        uint8_t goal_reg = (mode == (uint8_t)STS_MODE_SPEED) ? STS_REG_GOAL_SPEED : STS_REG_GOAL_PWM;
+        res = (verified != 0U) ? STS_Write16Verified(servo, goal_reg, 0U) : STS_Write16(servo, goal_reg, 0U);
+        /* A fault flag does not mean the 0 was refused: go on, and return the torque write's result. */
+        if (res != STS_OK && res != STS_ERR_HARDWARE) {
+            return res;
+        }
+    }
+
+    return (verified != 0U) ? STS_Write8Verified(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_ENABLE)
+                            : STS_Write8(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_ENABLE);
+}
 
 sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable) {
     if (servo == NULL) {
@@ -29,8 +53,10 @@ sts_result_t STS_SetTorqueEnable(sts_servo_t *servo, uint32_t enable) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    uint8_t value = (enable != 0U) ? STS_TORQUE_ENABLE : STS_TORQUE_DISABLE;
-    return STS_Write8(servo, STS_REG_TORQUE_ENABLE, value);
+    if (enable == 0U) {
+        return STS_Write8(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_DISABLE);
+    }
+    return torque_on(servo, 0U);
 }
 
 sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode) {
@@ -54,15 +80,40 @@ sts_result_t STS_SetOperatingMode(sts_servo_t *servo, uint32_t mode) {
     return STS_Write8(servo, STS_REG_OPERATION_MODE, (uint8_t)mode);
 }
 
-sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position) {
+/* The casts below turn the two names into the 0 that the registers want. In a 16-bit variable they become 0, which is refused. */
+_Static_assert((uint16_t)STS_SPEED_NO_LIMIT == 0U && (uint16_t)STS_ACCEL_NO_RAMP == 0U, "no limit and no ramp are 0 in the servo");
+_Static_assert(STS_SPEED_NO_LIMIT != STS_ACCEL_NO_RAMP, "limit and ramp swapped must be refused, not run without a limit");
+
+/* 0 is refused: a limit left out by mistake must not become a move at full speed. */
+static uint8_t limits_are_valid(uint32_t speed_limit, uint32_t acceleration) {
+    uint8_t speed_ok = (speed_limit == STS_SPEED_NO_LIMIT || (speed_limit != 0U && speed_limit <= STS_MAX_SPEED)) ? 1U : 0U;
+    uint8_t accel_ok = (acceleration == STS_ACCEL_NO_RAMP || (acceleration != 0U && acceleration <= STS_MAX_ACCELERATION)) ? 1U : 0U;
+    return (speed_ok != 0U && accel_ok != 0U) ? 1U : 0U;
+}
+
+/* In speed mode this write turns the wheel, and in position mode a step is a place: the servo has to be in the right mode. */
+static sts_result_t move_in_mode(sts_servo_t *servo, sts_operating_mode_t needed, uint16_t goal, uint32_t speed_limit,
+                                 uint32_t acceleration) {
+    uint8_t mode = 0xFFU;   /* no valid mode */
+    sts_result_t res = sts_read8_any_status(servo, STS_REG_OPERATION_MODE, &mode);
+    if (res != STS_OK) {
+        return res;
+    }
+    if (mode != (uint8_t)needed) {
+        return STS_ERR_MODE;
+    }
+    return sts_write_move(servo, (uint8_t)acceleration, goal, (uint16_t)speed_limit);
+}
+
+sts_result_t STS_SetTargetPosition(sts_servo_t *servo, uint32_t position, uint32_t speed_limit, uint32_t acceleration) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
-    if (position > STS_MAX_POSITION) {
+    if (position > STS_MAX_POSITION || limits_are_valid(speed_limit, acceleration) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    return STS_Write16(servo, STS_REG_GOAL_POSITION, (uint16_t)position);
+    return move_in_mode(servo, STS_MODE_POSITION, (uint16_t)position, speed_limit, acceleration);
 }
 
 sts_result_t STS_GetPresentPosition(sts_servo_t *servo, uint16_t *position_out) {
@@ -82,7 +133,7 @@ sts_result_t STS_SetTargetSpeed(sts_servo_t *servo, uint32_t speed, uint32_t dir
         return STS_ERR_NULL_PTR;
     }
 
-    if (speed > STS_MAX_SPEED || direction_is_valid(dir) == 0U) {
+    if ((speed > STS_MAX_SPEED && speed != STS_SPEED_NO_LIMIT) || direction_is_valid(dir) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
@@ -113,7 +164,7 @@ sts_result_t STS_SetTargetAcceleration(sts_servo_t *servo, uint32_t acceleration
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
-    if (acceleration > STS_MAX_ACCELERATION) {
+    if (acceleration > STS_MAX_ACCELERATION && acceleration != STS_ACCEL_NO_RAMP) {
         return STS_ERR_INVALID_PARAM;
     }
     return STS_Write8(servo, STS_REG_ACCELERATION, (uint8_t)acceleration);
@@ -133,17 +184,17 @@ sts_result_t STS_SetTargetPWM(sts_servo_t *servo, uint32_t pwm, uint32_t dir) {
     return STS_Write16(servo, STS_REG_GOAL_PWM, (uint16_t)(pwm | dir_bit));
 }
 
-sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir) {
+sts_result_t STS_SetTargetStep(sts_servo_t *servo, uint32_t steps, uint32_t dir, uint32_t speed_limit, uint32_t acceleration) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
 
-    if (steps > STS_MAX_STEP || direction_is_valid(dir) == 0U) {
+    if (steps > STS_MAX_STEP || direction_is_valid(dir) == 0U || limits_are_valid(speed_limit, acceleration) == 0U) {
         return STS_ERR_INVALID_PARAM;
     }
 
     uint16_t reg_val = (uint16_t)steps | ((uint16_t)dir * STS_SPEED_DIRECTION_BIT);
-    return STS_Write16(servo, STS_REG_GOAL_POSITION, reg_val);
+    return move_in_mode(servo, STS_MODE_STEP, reg_val, speed_limit, acceleration);
 }
 
 sts_result_t STS_SetTorqueLimit(sts_servo_t *servo, uint32_t limit) {
@@ -197,16 +248,68 @@ sts_result_t STS_GetMovingStatus(sts_servo_t *servo, uint8_t *status_out) {
     return STS_Read8(servo, STS_REG_MOVING_FLAG, status_out);
 }
 
-sts_result_t STS_SetEEPROMLock(sts_servo_t *servo, uint32_t lock) {
-    if (servo == NULL) {
-        return STS_ERR_NULL_PTR;
+/* --- ID --- */
+
+#define ID_FREE_PINGS 2U   /**< Pings at a new ID that have to stay without an answer */
+#define ID_FIND_TRIES 6U   /**< 3 at each of the two IDs */
+
+/* Anything but silence means that somebody is there. Asked twice, in case one answer gets lost. */
+static uint8_t id_is_free(const sts_servo_t *servo, uint8_t id) {
+    sts_servo_t probe = *servo;
+    probe.id = id;
+    for (uint32_t n = 0U; n < ID_FREE_PINGS; n++) {
+        if (STS_servo_ping(&probe) != STS_ERR_TIMEOUT) {
+            return 0U;
+        }
     }
-    uint8_t value = (lock != EEPROM_UNLOCK) ? EEPROM_LOCK : EEPROM_UNLOCK;
-    return STS_Write8(servo, STS_REG_LOCK, value);
+    return 1U;
 }
 
-/* The ID write alone; the handle is left as it is. */
-static sts_result_t write_id(sts_servo_t *servo, uint32_t new_id) {
+/* Points the handle at the ID that answers, asking each in turn. */
+static sts_result_t find_servo(sts_servo_t *servo, uint8_t first_id, uint8_t second_id) {
+    sts_servo_t probe = *servo;
+    sts_result_t res = STS_ERR_TIMEOUT;
+    for (uint32_t n = 0U; n < ID_FIND_TRIES; n++) {
+        uint8_t id = 0U;
+        probe.id = ((n % 2U) == 0U) ? first_id : second_id;
+        /* No ping: a late answer to the ID write, sent from the old ID, would pass for the answer to one. */
+        res = sts_read8_any_status(&probe, STS_REG_ID, &id);
+        if (res == STS_OK) {
+            servo->id = probe.id;
+            break;
+        }
+    }
+    return res;
+}
+
+/* The servo uses the new ID after this, but has not saved it. */
+static sts_result_t change_id(sts_servo_t *servo, uint8_t new_id) {
+    const uint8_t old_id = servo->id;
+    sts_result_t res = sts_check_torque_off(servo);   /* Shows as well that the servo is at its old ID */
+    if (res != STS_OK) {
+        return res;
+    }
+    if (id_is_free(servo, new_id) == 0U) {
+        return STS_ERR_ID_IN_USE;
+    }
+    res = sts_close_lock(servo);
+    if (res != STS_OK) {
+        return res;
+    }
+    res = sts_write_register(servo, STS_REG_ID, new_id, STS_DATA_LEN_8BIT, STS_DEFAULT_TIMEOUT_MS);
+    if (res == STS_ERR_CLOCK) {
+        return res;
+    }
+
+    /* The answer to the write may be lost, so the servo is asked where it is now. */
+    res = find_servo(servo, new_id, old_id);
+    if (res != STS_OK) {
+        return res;
+    }
+    return (servo->id == new_id) ? STS_OK : STS_ERR_VERIFY;
+}
+
+sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
     if (servo == NULL) {
         return STS_ERR_NULL_PTR;
     }
@@ -215,16 +318,16 @@ static sts_result_t write_id(sts_servo_t *servo, uint32_t new_id) {
         return STS_ERR_INVALID_PARAM;
     }
 
-    /* Caller must unlock EEPROM before this and lock it immediately after.
-     * Not bundled here to prevent accidental flash wear on misuse. */
-    return STS_Write8(servo, STS_REG_ID, (uint8_t)new_id);
-}
+    const uint8_t old_id = servo->id;
+    sts_result_t res = (new_id != old_id) ? change_id(servo, (uint8_t)new_id) : STS_OK;
+    if (res != STS_OK) {
+        return res;
+    }
 
-sts_result_t STS_SetID(sts_servo_t *servo, uint32_t new_id) {
-    sts_result_t res = write_id(servo, new_id);
-    /* The servo acknowledges from its old ID, then answers only at the new one. */
-    if (res == STS_OK) {
-        servo->id = (uint8_t)new_id;
+    res = sts_save(servo, STS_REG_ID, (uint16_t)new_id, STS_DATA_LEN_8BIT);
+    if (res != STS_OK && new_id != old_id) {
+        /* A servo that has lost power in between is back at its old ID. */
+        (void)find_servo(servo, (uint8_t)new_id, old_id);
     }
     return res;
 }
@@ -261,8 +364,15 @@ sts_result_t STS_SetTorqueEnableVerified(sts_servo_t *servo, uint32_t enable) {
     if (enable > 1U) {
         return STS_ERR_INVALID_PARAM;
     }
-    uint8_t value = (enable != 0U) ? STS_TORQUE_ENABLE : STS_TORQUE_DISABLE;
-    return verify8_resend_once(servo, STS_REG_TORQUE_ENABLE, value);
+    if (enable == 0U) {
+        return verify8_resend_once(servo, STS_REG_TORQUE_ENABLE, STS_TORQUE_DISABLE);
+    }
+    /* The second try starts with the mode again: a servo that restarted in between has its power-up mode and goal. */
+    sts_result_t res = torque_on(servo, 1U);
+    if (verify_is_final(res) == 0U) {
+        res = torque_on(servo, 1U);
+    }
+    return res;
 }
 
 sts_result_t STS_SetOperatingModeVerified(sts_servo_t *servo, uint32_t mode) {
@@ -290,28 +400,4 @@ sts_result_t STS_SetTorqueLimitVerified(sts_servo_t *servo, uint32_t limit) {
         return STS_ERR_INVALID_PARAM;
     }
     return verify16_resend_once(servo, STS_REG_TORQUE_LIMIT, (uint16_t)limit);
-}
-
-sts_result_t STS_SetIDVerified(sts_servo_t *servo, uint32_t new_id) {
-    if (servo == NULL) {
-        return STS_ERR_NULL_PTR;
-    }
-    if (new_id >= STS_ID_BROADCAST_SYNC || servo->id >= STS_ID_BROADCAST_SYNC) {
-        return STS_ERR_INVALID_PARAM;
-    }
-
-    /* Never re-sent: a repeat would go to the old ID after a change that happened. */
-    sts_result_t res = write_id(servo, new_id);
-    if (res == STS_ERR_NULL_PTR || res == STS_ERR_INVALID_PARAM || res == STS_ERR_CLOCK) {
-        return res;
-    }
-
-    sts_servo_t probe = *servo;
-    probe.id = (uint8_t)new_id;
-    res = STS_servo_ping(&probe);
-    if (res != STS_OK && res != STS_ERR_HARDWARE) {
-        return STS_ERR_VERIFY;
-    }
-    servo->id = (uint8_t)new_id;
-    return STS_OK;
 }

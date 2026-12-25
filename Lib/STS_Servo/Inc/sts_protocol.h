@@ -83,8 +83,11 @@ typedef enum {
     STS_ERR_TX_FAIL,          /**< Hardware-level transmission failure */
     STS_ERR_RX_FAIL,
     STS_ERR_BUSY,             /**< Interface is currently occupied */
-    STS_ERR_VERIFY,           /**< Verified write not confirmed: the read-back differs or the new ID does not answer */
-    STS_ERR_CLOCK             /**< Write not sent: the port's clock did not advance during the gap after a motion write */
+    STS_ERR_VERIFY,           /**< Not confirmed: the read-back differs, or the servo still answers at its old ID */
+    STS_ERR_CLOCK,            /**< Write not sent: the port's clock did not advance during the gap after a motion write */
+    STS_ERR_MODE,             /**< Move or torque on not sent: the servo is not in the mode it needs, or in an unknown one */
+    STS_ERR_TORQUE_ON,        /**< Setting not saved, or ID not changed: torque is on */
+    STS_ERR_ID_IN_USE         /**< ID not changed: something answers at the new ID already */
 
 } sts_result_t;
 

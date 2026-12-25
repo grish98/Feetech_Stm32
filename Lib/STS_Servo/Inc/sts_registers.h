@@ -9,8 +9,8 @@
  * This header defines the internal memory map and command set for the 
  * Feetech STS-series smart servos. 
  * * The register map is divided into two primary sections:
- * 1. EPROM (0x05 - 0x21): Persistent settings that survive power cycles. 
- * Requires unlocking via STS_REG_LOCK to modify.
+ * 1. EPROM (0x05 - 0x27): Settings. A write is used at once and lasts until the
+ * next power-up; STS_SaveSetting and STS_SetID save a value permanently.
  * 2. RAM (0x28 - 0x42): Volatile control and feedback registers updated 
  * in real-time. Changes are lost upon power-off.
  * * Data Types:
@@ -44,30 +44,32 @@
 /** @} */
 
 /** * @name EPROM Registers 
- * @note Requires @ref STS_REG_LOCK to be 0 to modify.
+ * @note STS_Write8 and STS_Write16 use a value until the next power-up. STS_SaveSetting saves one permanently.
  * @{ 
  */
-#define STS_REG_ID              0x05 /**< Servo ID (0-253, 254 for broadcast) */
+#define STS_REG_ID              0x05 /**< Servo ID (0-253). Written only by STS_SetID; other writes are refused */
 #define STS_REG_BAUDRATE        0x06 /**< Communication speed selector */
 #define STS_REG_RETURN_DELAY    0x07 /**< Delay time before status return (0.5us units) */
-#define STS_REG_RESPONSE_LEVEL  0x08 /**< 0: None, 1: Read commands only, 2: All */
+#define STS_REG_RESPONSE_LEVEL  0x08 /**< Which commands are answered. The tested servo has 1 and acknowledges writes too; leave it, the driver needs the answers */
 #define STS_REG_MIN_ANGLE_LIMIT 0x09 /**< CW angle limit (2 bytes) */
 #define STS_REG_MAX_ANGLE_LIMIT 0x0B /**< CCW angle limit (2 bytes) */
 #define STS_REG_MAX_TEMP_LIMIT  0x0D /**< Max temperature threshold (°C) */
 #define STS_REG_MAX_VOLT_LIMIT  0x0E /**< Max voltage threshold (0.1V units) */
 #define STS_REG_MIN_VOLT_LIMIT  0x0F /**< Min voltage threshold (0.1V units) */
-#define STS_REG_MAX_TORQUE_LIMIT 0x10 /**< Max output torque (2 bytes) */
+#define STS_REG_MAX_TORQUE_LIMIT 0x10 /**< Max output torque (2 bytes). By Feetech's table it counts from the next power-up on; STS_SetTorqueLimit sets the limit in use */
 #define STS_REG_P_GAIN          0x15 /**< Proportional gain for PID */
 #define STS_REG_D_GAIN          0x16 /**< Differential gain for PID */
 #define STS_REG_I_GAIN          0x17 /**< Integral gain for PID */
+#define STS_REG_PROTECT_CURRENT 0x1C /**< Protection current (2 bytes) */
 #define STS_REG_OFF_OFFSET      0x1F /**< Center position correction (2 bytes) */
-#define STS_REG_OPERATION_MODE  0x21 /**< 0: Position, 1: Speed, 2: PWM */
+#define STS_REG_OPERATION_MODE  0x21 /**< 0: Position, 1: Speed, 2: PWM, 3: Step */
+#define STS_REG_SETTINGS_LAST   0x27 /**< Last register of the settings. From 0x28 on nothing is saved, except with 128 in torque enable */
 /** @} */
 
 /** * @name RAM Registers 
  * @{ 
  */
-#define STS_REG_TORQUE_ENABLE   0x28 /**< 1: Torque On, 0: Free move */
+#define STS_REG_TORQUE_ENABLE   0x28 /**< 1: Torque On, 0: Free move. By Feetech's table 128 makes the present position 2048 and saves that (not tried; torque off first, see docs/design-decisions.md) */
 #define STS_REG_ACCELERATION    0x29 /**< Acceleration/deceleration ramp */
 #define STS_REG_GOAL_POSITION   0x2A /**< Target position (2 bytes, 0-4095) */
 #define STS_REG_GOAL_TIME       0x2C /**< Target movement duration (2 bytes) */
@@ -75,7 +77,7 @@
 #define STS_REG_GOAL_SPEED      0x2E /**< Target movement speed (2 bytes) */
 #define STS_REG_MOTION_FIRST    0x29 /**< First motion register; the driver keeps a gap after a write to one */
 #define STS_REG_MOTION_LAST     0x2F /**< Last motion register: the high byte of the goal speed */
-#define STS_REG_LOCK            0x33 /**< 0: Unlock EPROM, 1: Lock EPROM */
+#define STS_REG_SETTINGS_LOCK   0x37 /**< STS_LOCK_OPEN or STS_LOCK_CLOSED. Written only by the driver; other writes are refused */
 /** @} */
 
 /** * @name Feedback Registers 
@@ -106,7 +108,9 @@
  * @{ 
  */
 #define STS_TORQUE_DISABLE  0x00U /**< Disable motor torque (free spin) */
-#define STS_TORQUE_ENABLE   0x01U /**< Enable motor torque (speed and PWM mode run with the goal still set) */
+#define STS_TORQUE_ENABLE   0x01U /**< Enable motor torque (written directly, speed and PWM mode run with the goal still set) */
+#define STS_LOCK_OPEN       0x00U /**< The servo saves every setting that is written */
+#define STS_LOCK_CLOSED     0x01U /**< A setting that is written lasts until the next power-up */
 /** @} */
 
 
@@ -137,8 +141,8 @@
  * to target commands. It rewires the internal control loop .
  */
 typedef enum {
-    STS_MODE_POSITION = 0U, /**< Absolute position control via PID. Target speed acts as a travel limit. */
-    STS_MODE_SPEED    = 1U, /**< Continuous rotation velocity control. Absolute position commands are ignored. */
+    STS_MODE_POSITION = 0U, /**< Absolute position control via PID. Every move brings its own speed limit and ramp. */
+    STS_MODE_SPEED    = 1U, /**< Continuous rotation velocity control. Position and step moves return STS_ERR_MODE. */
     STS_MODE_PWM      = 2U, /**< Open-loop voltage control. PID is disabled; servo acts as a standard DC motor. */
-    STS_MODE_STEP     = 3U  /**< Relative position control. Moves a specified number of steps from the current location. */
+    STS_MODE_STEP     = 3U  /**< Relative position control. Moves a specified number of steps from where the servo rests. */
 } sts_operating_mode_t;

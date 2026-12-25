@@ -133,7 +133,7 @@ int main(void) {
     RUN_TEST(test_STS_GetPresentPosition_Endianness);
     RUN_TEST(test_STS_SetTargetPosition_Hardware_Fault);
     RUN_TEST(test_STS_SetTargetPosition_Out_Of_Range);
-    RUN_TEST(test_STS_SetTargetPosition_Broadcast_No_Wait);
+    RUN_TEST(test_STS_Goal_Alone_Broadcast_No_Wait);
     RUN_TEST(test_STS_GetPresentPosition_Fragmented_Packet);
     RUN_TEST(test_STS_GetPresentPosition_Bad_Checksum);
     RUN_TEST(test_STS_GetPresentPosition_Zero_Length_Fault);
@@ -208,19 +208,13 @@ int main(void) {
     RUN_TEST(test_STS_Telemetry_Preserves_State_On_Timeout);
 
 
-    printf("\n--- STS EEPROM & ID Config Tests ---\n");
-    RUN_TEST(test_STS_SetEEPROMLock_Null_Guard);
-    RUN_TEST(test_STS_SetEEPROMLock_States);
-    RUN_TEST(test_STS_SetEEPROMLock_Zero_Unlocks_Any_Other_Value_Locks);
+    printf("\n--- ID And Lock Argument Tests ---\n");
     RUN_TEST(test_STS_SetID_Null_Guard);
     RUN_TEST(test_STS_SetID_Out_Of_Range);
     RUN_TEST(test_STS_SetID_Rejects_Broadcast_ID);
     RUN_TEST(test_STS_SetID_Rejects_Broadcast_Handle);
-    RUN_TEST(test_STS_Raw_Write_Rejects_Broadcast_ID_Register);
-    RUN_TEST(test_STS_Raw_Write_Broadcast_Beside_ID_Register_Sent);
+    RUN_TEST(test_STS_Write_Refuses_The_ID_And_The_Lock);
     RUN_TEST(test_STS_SetID_Rejects_Value_Wider_Than_8_Bits);
-    RUN_TEST(test_STS_SetID_Success);
-    RUN_TEST(test_STS_SetID_Handle_Kept_Unless_Acknowledged);
 
     printf("\n--- Scripted Transport Self-Tests ---\n");
     RUN_TEST(test_Mock_Script_Reply_Arrives_At_Its_Transmit);
@@ -340,7 +334,6 @@ int main(void) {
     RUN_TEST(test_STS_Read_Hardware_Status_After_Lost_Reply);
     RUN_TEST(test_STS_Write_Lost_Ack_Hides_Later_Hardware_Status);
     RUN_TEST(test_STS_Write_Not_Retried_After_Any_Ack_Length_Bit_Flip);
-    RUN_TEST(test_STS_SetID_Not_Resent_After_Corrupted_Ack);
     RUN_TEST(test_STS_Every_Read_Function_Retried);
     RUN_TEST(test_STS_Every_Write_Function_Single_Attempt);
     RUN_TEST(test_STS_Read_Short_Reply_Not_Completed_By_Stale_Buffer);
@@ -370,13 +363,6 @@ int main(void) {
     RUN_TEST(test_STS_SetTorqueLimitVerified_Rejects_Value_Wider_Than_16_Bits);
     RUN_TEST(test_STS_SetTorqueLimitVerified_Accepts_Maximum);
     RUN_TEST(test_STS_SetTorqueEnableVerified_Rejects_Null);
-    RUN_TEST(test_STS_SetIDVerified_Confirmed_Updates_Handle);
-    RUN_TEST(test_STS_SetIDVerified_Unconfirmed_Keeps_Handle);
-    RUN_TEST(test_STS_SetIDVerified_Lost_Ack_Confirmed_By_Ping);
-    RUN_TEST(test_STS_SetIDVerified_Hardware_Status_Confirms);
-    RUN_TEST(test_STS_SetIDVerified_Reports_Rejected_Write);
-    RUN_TEST(test_STS_SetIDVerified_Rejects_Broadcast_And_Null);
-    RUN_TEST(test_STS_SetIDVerified_Rejects_Value_Wider_Than_8_Bits);
     RUN_TEST(test_STS_Write16Verified_Lost_Ack_Confirmed_By_Read_Back);
     RUN_TEST(test_STS_Write16Verified_Lost_Ack_Not_Applied);
     RUN_TEST(test_STS_Write16Verified_Read_Back_Failure_Reported);
@@ -398,10 +384,6 @@ int main(void) {
     RUN_TEST(test_STS_SetOperatingModeVerified_PWM_Returns_Mode_Result_After_Faulted_Clear);
     RUN_TEST(test_STS_Write8Verified_Works_From_Id_253);
     RUN_TEST(test_STS_Write16Verified_Works_From_Id_253);
-    RUN_TEST(test_STS_SetIDVerified_Accepts_Id_253);
-    RUN_TEST(test_STS_SetIDVerified_Works_From_Id_253);
-    RUN_TEST(test_STS_SetIDVerified_Rejects_Broadcast_Handle);
-    RUN_TEST(test_STS_SetIDVerified_Reports_Null_Bus);
     RUN_TEST(test_STS_Write8Verified_Faulted_Servo_Match_Reports_Hardware);
     RUN_TEST(test_STS_Write8Verified_Faulted_Servo_Mismatch_Is_Verify);
     RUN_TEST(test_STS_Write16Verified_Faulted_Servo_Match_Reports_Hardware);
@@ -439,8 +421,52 @@ int main(void) {
     RUN_TEST(test_STS_Gap_Torque_Off_Waits_While_The_Clock_Runs);
     RUN_TEST(test_STS_Gap_Between_PWM_Clear_And_Mode);
     RUN_TEST(test_STS_Gap_Verified_Writes_Report_The_Stopped_Clock);
-    RUN_TEST(test_STS_Gap_Refused_Id_Change_Keeps_The_Handle);
     RUN_TEST(test_STS_Gap_Missing_Clock_Refuses_The_Write);
+    RUN_TEST(test_STS_Torque_On_Leaves_The_Motor_At_Rest);
+    RUN_TEST(test_STS_Torque_On_Not_Sent_Without_The_Mode);
+    RUN_TEST(test_STS_Torque_On_Failed_Write_Not_Repeated);
+    RUN_TEST(test_STS_Torque_On_When_Servo_Flags_Fault);
+    RUN_TEST(test_STS_Torque_On_Unreadable_Faulted_Mode_Is_Malformed);
+    RUN_TEST(test_STS_Torque_On_Refuses_Broadcast);
+    RUN_TEST(test_STS_Torque_On_Verified_Repeats_From_The_Mode);
+    RUN_TEST(test_STS_Torque_On_Never_Starts_The_Motor_When_A_Packet_Is_Lost);
+    RUN_TEST(test_STS_Torque_On_Keeps_The_Gap_Around_The_0);
+    RUN_TEST(test_STS_Torque_On_Stopped_Clock);
+    RUN_TEST(test_STS_Move_Carries_Its_Limit_And_Ramp);
+    RUN_TEST(test_STS_Move_Refuses_A_Limit_Or_Ramp_Of_0_Or_Out_Of_Range);
+    RUN_TEST(test_STS_Move_Not_Sent_In_Another_Mode);
+    RUN_TEST(test_STS_Move_Not_Sent_Without_The_Mode);
+    RUN_TEST(test_STS_Move_Whole_Or_Not_At_All_And_Sent_Once);
+    RUN_TEST(test_STS_Move_When_Servo_Flags_Fault);
+    RUN_TEST(test_STS_Move_Refuses_Broadcast);
+    RUN_TEST(test_STS_Move_Keeps_The_Gap);
+    RUN_TEST(test_STS_Move_Stopped_Clock);
+    RUN_TEST(test_STS_Speed_And_Acceleration_Take_0_And_The_Names);
+    RUN_TEST(test_STS_Setting_Is_Used_But_Not_Saved);
+    RUN_TEST(test_STS_Setting_Null_Handle);
+    RUN_TEST(test_STS_Lock_Is_Read_Before_Settings_Only);
+    RUN_TEST(test_STS_Setting_Not_Sent_Unless_The_Lock_Is_Closed);
+    RUN_TEST(test_STS_Setting_Written_When_Servo_Flags_Fault);
+    RUN_TEST(test_STS_Setting_Write_Not_Repeated);
+    RUN_TEST(test_STS_Broadcast_Setting_Closes_The_Lock_First);
+    RUN_TEST(test_STS_SaveSetting_Opens_The_Lock_For_One_Write);
+    RUN_TEST(test_STS_SaveSetting_Knows_The_Size_Of_Each_Setting);
+    RUN_TEST(test_STS_Save_Refuses_Wrong_Arguments);
+    RUN_TEST(test_STS_Save_Refused_By_The_State_Of_The_Servo);
+    RUN_TEST(test_STS_SaveSetting_With_A_Failure_At_Any_Packet);
+    RUN_TEST(test_STS_SaveSetting_Answer_Without_The_Value);
+    RUN_TEST(test_STS_SaveSetting_Fault_Flagged_During_The_Save);
+    RUN_TEST(test_STS_Save_Ends_When_The_Servo_Is_Gone);
+    RUN_TEST(test_STS_SaveSetting_Closes_The_Lock_At_The_Third_Try);
+    RUN_TEST(test_STS_Save_Failed_Wait_Is_As_Long_On_The_Board);
+    RUN_TEST(test_STS_Save_Stopped_Clock);
+    RUN_TEST(test_STS_SetID_Changes_Checks_Then_Saves);
+    RUN_TEST(test_STS_SetID_From_And_To_The_Lowest_And_Highest_ID);
+    RUN_TEST(test_STS_SetID_Same_ID_Is_Only_Saved);
+    RUN_TEST(test_STS_SetID_Found_At_The_Third_Try);
+    RUN_TEST(test_STS_SetID_Fault_Flagged_During_The_Change);
+    RUN_TEST(test_STS_SetID_Refused_If_The_New_ID_Answers);
+    RUN_TEST(test_STS_SetID_With_A_Failure_At_Any_Packet);
 
     return UNITY_END();
 }
